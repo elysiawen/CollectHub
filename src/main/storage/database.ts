@@ -1,0 +1,1535 @@
+import { DatabaseSync } from 'node:sqlite'
+import type {
+  Account,
+  CollectionTask,
+  DownloadFileInfo,
+  DownloadFolder,
+  DownloadItemDetail,
+  DownloadItemInfo,
+  DownloadPage,
+  DownloadTask,
+  DownloadTaskItem,
+  FavoriteFolder,
+  FavoritesTask,
+  Filter,
+  LibraryPage,
+  PlaybackPosition,
+  Query,
+  Theme,
+  Work
+} from '../../shared/contracts'
+import { MAX_LIBRARY_YEAR, MIN_LIBRARY_YEAR } from '../../shared/contracts'
+import {
+  downloadContentSchema,
+  playbackPreferencesSchema,
+  shortcutActions,
+  shortcutActionIds,
+  themeSchema,
+  type AppPreferences
+} from '../../shared/preferences'
+import type { PreferencesUpdate } from './protocol'
+import { AppError } from '../errors'
+import { DownloadStore } from './downloads'
+
+const SCHEMA_VERSION = 3
+const validCursor = (cursor: string): boolean => /^[A-Za-z0-9_=\-+/:.]{1,300}$/.test(cursor)
+
+const workYear = "CAST(strftime('%Y',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
+const workMonth = "CAST(strftime('%m',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
+const validWorkYear = `${workYear} BETWEEN ${MIN_LIBRARY_YEAR} AND ${MAX_LIBRARY_YEAR}`
+
+const schema = `
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE accounts (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  name TEXT NOT NULL,
+  remoteId TEXT,
+  nickname TEXT,
+  avatarUrl TEXT,
+  createdAt INTEGER NOT NULL,
+  lastVerifiedAt INTEGER,
+  UNIQUE(platform, remoteId)
+);
+
+CREATE TABLE works (
+  platform TEXT NOT NULL,
+  id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  author TEXT NOT NULL,
+  authorId TEXT NOT NULL DEFAULT '',
+  authorSecUid TEXT,
+  xsecToken TEXT,
+  publishedAt INTEGER NOT NULL DEFAULT 0,
+  coverUrl TEXT,
+  mediaType TEXT NOT NULL DEFAULT 'video',
+  isLive INTEGER NOT NULL DEFAULT 0,
+  durationMs INTEGER,
+  likeCount INTEGER,
+  commentCount INTEGER,
+  collectCount INTEGER,
+  shareCount INTEGER,
+  PRIMARY KEY(platform, id)
+);
+CREATE INDEX works_published ON works(publishedAt DESC, platform, id);
+CREATE TABLE work_tags (
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY(platform, workId, tag)
+);
+
+CREATE TABLE account_items (
+  accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  firstSeen INTEGER NOT NULL,
+  likeOrder INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(accountId, workId)
+);
+CREATE INDEX account_items_work ON account_items(platform, workId);
+CREATE INDEX account_items_collected ON account_items(accountId, firstSeen DESC, workId DESC);
+
+CREATE TABLE checkpoints (
+  accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  cursor TEXT NOT NULL,
+  hasMore INTEGER NOT NULL
+);
+
+CREATE TABLE collection_tasks (
+  accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  id TEXT NOT NULL UNIQUE,
+  platform TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  status TEXT NOT NULL,
+  cursor TEXT NOT NULL,
+  backfillCursor TEXT,
+  pages INTEGER NOT NULL DEFAULT 0,
+  received INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0,
+  reason TEXT,
+  errorCode TEXT,
+  updatedAt INTEGER NOT NULL
+);
+CREATE TABLE collection_cursors (
+  taskId TEXT NOT NULL REFERENCES collection_tasks(id) ON DELETE CASCADE,
+  phase TEXT NOT NULL,
+  cursor TEXT NOT NULL,
+  PRIMARY KEY(taskId, phase, cursor)
+);
+
+CREATE TABLE saved_items (
+  accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  firstSeen INTEGER NOT NULL,
+  PRIMARY KEY(accountId, workId)
+);
+CREATE INDEX saved_items_work ON saved_items(platform, workId);
+
+CREATE TABLE saved_folders (
+  accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  remoteCount INTEGER NOT NULL DEFAULT 0,
+  coverUrl TEXT,
+  seenRun TEXT NOT NULL,
+  PRIMARY KEY(accountId, id)
+);
+
+CREATE TABLE saved_members (
+  accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  folderId TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  seenRun TEXT NOT NULL,
+  PRIMARY KEY(accountId, folderId, workId)
+);
+CREATE INDEX saved_members_work ON saved_members(platform, workId);
+
+CREATE TABLE saved_tasks (
+  accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  id TEXT NOT NULL UNIQUE,
+  platform TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  folderId TEXT,
+  cursor TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pages INTEGER NOT NULL DEFAULT 0,
+  received INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0,
+  reason TEXT,
+  errorCode TEXT,
+  updatedAt INTEGER NOT NULL
+);
+CREATE TABLE saved_jobs (
+  taskId TEXT NOT NULL REFERENCES saved_tasks(id) ON DELETE CASCADE,
+  folderId TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  cursor TEXT NOT NULL DEFAULT '0',
+  completed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(taskId, folderId)
+);
+CREATE TABLE saved_cursors (
+  taskId TEXT NOT NULL REFERENCES saved_tasks(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  cursor TEXT NOT NULL,
+  PRIMARY KEY(taskId, scope, cursor)
+);
+
+CREATE TABLE playback_progress (
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  seconds REAL NOT NULL DEFAULT 0,
+  slide INTEGER NOT NULL DEFAULT 0,
+  musicSeconds REAL NOT NULL DEFAULT 0,
+  updatedAt INTEGER NOT NULL,
+  PRIMARY KEY(platform, workId)
+);
+
+CREATE TABLE download_items (
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  authorId TEXT NOT NULL DEFAULT '',
+  authorSecUid TEXT,
+  publishedAt INTEGER NOT NULL DEFAULT 0,
+  coverUrl TEXT,
+  mediaType TEXT NOT NULL DEFAULT 'video',
+  isLive INTEGER NOT NULL DEFAULT 0,
+  durationMs INTEGER,
+  likeCount INTEGER,
+  commentCount INTEGER,
+  collectCount INTEGER,
+  shareCount INTEGER,
+  sourceUrl TEXT,
+  sourceAccountId TEXT,
+  sourceType TEXT,
+  status TEXT NOT NULL,
+  dirPath TEXT,
+  totalFiles INTEGER NOT NULL DEFAULT 0,
+  completedFiles INTEGER NOT NULL DEFAULT 0,
+  totalBytes INTEGER NOT NULL DEFAULT 0,
+  downloadedBytes INTEGER NOT NULL DEFAULT 0,
+  videoWidth INTEGER,
+  videoHeight INTEGER,
+  videoFps INTEGER,
+  videoBitrate INTEGER,
+  videoCodec TEXT,
+  qualityLabel TEXT,
+  errorReason TEXT,
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL,
+  completedAt INTEGER,
+  PRIMARY KEY(platform, workId)
+);
+CREATE INDEX download_items_updated ON download_items(updatedAt DESC, workId DESC);
+CREATE INDEX download_items_published ON download_items(publishedAt DESC, workId DESC);
+
+CREATE TABLE download_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  indexNo INTEGER NOT NULL DEFAULT 0,
+  fileName TEXT NOT NULL,
+  filePath TEXT NOT NULL,
+  mimeType TEXT,
+  sizeBytes INTEGER,
+  downloadedBytes INTEGER NOT NULL DEFAULT 0,
+  width INTEGER,
+  height INTEGER,
+  status TEXT NOT NULL,
+  error TEXT,
+  createdAt INTEGER NOT NULL,
+  completedAt INTEGER
+);
+CREATE UNIQUE INDEX download_files_key ON download_files(platform, workId, kind, indexNo);
+
+CREATE TABLE download_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL UNIQUE);
+CREATE TABLE download_members (
+  folderId INTEGER NOT NULL REFERENCES download_folders(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  PRIMARY KEY(folderId, platform, workId)
+);
+CREATE INDEX download_members_work ON download_members(platform, workId);
+CREATE TABLE download_tags (
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY(platform, workId, tag)
+);
+
+CREATE TABLE download_tasks (
+  id TEXT PRIMARY KEY,
+  accountId TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  source TEXT,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  pending INTEGER NOT NULL DEFAULT 0,
+  inflight INTEGER NOT NULL DEFAULT 0,
+  success INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  errorReason TEXT,
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL,
+  finishedAt INTEGER
+);
+CREATE TABLE download_task_items (
+  taskId TEXT NOT NULL REFERENCES download_tasks(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  coverUrl TEXT,
+  position INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  errorCode TEXT,
+  updatedAt INTEGER NOT NULL,
+  PRIMARY KEY(taskId, platform, workId),
+  UNIQUE(taskId, position)
+);
+`
+
+type Row = Record<string, any>
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (match) => '\\' + match)
+}
+
+function mapAccount(row: Row): Account {
+  return {
+    id: String(row.id),
+    platform: String(row.platform),
+    name: String(row.name),
+    remoteId: row.remoteId == null ? null : String(row.remoteId),
+    nickname: row.nickname == null ? null : String(row.nickname),
+    avatarUrl: row.avatarUrl == null ? null : String(row.avatarUrl),
+    createdAt: Number(row.createdAt),
+    lastVerifiedAt: row.lastVerifiedAt == null ? null : Number(row.lastVerifiedAt)
+  }
+}
+
+function mapWork(row: Row): Work {
+  return {
+    platform: String(row.platform),
+    id: String(row.id),
+    title: String(row.title ?? ''),
+    author: String(row.author ?? ''),
+    authorId: String(row.authorId ?? ''),
+    authorSecUid: row.authorSecUid == null ? null : String(row.authorSecUid),
+    publishedAt: Number(row.publishedAt ?? 0),
+    coverUrl: row.coverUrl == null ? null : String(row.coverUrl),
+    mediaType: row.mediaType === 'gallery' ? 'gallery' : 'video',
+    isLive: !!row.isLive,
+    durationMs: row.durationMs == null ? null : Number(row.durationMs),
+    ...(row.xsecToken == null ? {} : { xsecToken: String(row.xsecToken) }),
+    ...(row.firstSeen === undefined ? {} : { firstSeen: Number(row.firstSeen) }),
+    ...(row.downloaded === undefined ? {} : { downloaded: !!row.downloaded })
+  }
+}
+
+export class Store {
+  private readonly db: DatabaseSync
+  private readonly downloads: DownloadStore
+  private readonly tx: <T>(action: () => T) => T
+
+  constructor(file: string) {
+    this.db = new DatabaseSync(file)
+    this.tx = <T>(action: () => T): T => {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const result = action()
+        this.db.exec('COMMIT')
+        return result
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          /* the original failure is more useful */
+        }
+        throw error
+      }
+    }
+    try {
+      this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;')
+      const version = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
+      if (version.user_version > SCHEMA_VERSION)
+        throw new Error('Database version is newer than this application')
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
+      if (version.user_version < SCHEMA_VERSION) {
+        this.db.exec('BEGIN IMMEDIATE')
+        try {
+          if (version.user_version === 0) {
+            this.db.exec(schema)
+          } else {
+            if (version.user_version < 2) {
+              this.db.exec('ALTER TABLE works ADD COLUMN authorSecUid TEXT')
+              this.db.exec('ALTER TABLE download_items ADD COLUMN authorSecUid TEXT')
+            }
+            if (version.user_version < 3) {
+              this.db.exec('ALTER TABLE works ADD COLUMN xsecToken TEXT')
+            }
+          }
+          this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
+          this.db.exec('COMMIT')
+        } catch (error) {
+          try {
+            this.db.exec('ROLLBACK')
+          } catch {
+            /* keep original error */
+          }
+          throw error
+        }
+      }
+      this.downloads = new DownloadStore(this.db, this.tx)
+      const now = Date.now()
+      this.db
+        .prepare(
+          `UPDATE collection_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
+        )
+        .run(now)
+      this.db
+        .prepare(
+          `UPDATE saved_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
+        )
+        .run(now)
+      this.db
+        .prepare(
+          `UPDATE download_tasks SET status='paused', errorReason='应用退出或中断；可继续已下载的进度。', updatedAt=? WHERE status IN ('waiting','running')`
+        )
+        .run(now)
+      this.db.prepare(`UPDATE download_task_items SET status='pending' WHERE status='inflight'`).run()
+      this.db.prepare(`UPDATE download_files SET status='pending' WHERE status='downloading'`).run()
+      this.db.prepare(`UPDATE download_items SET status='stopped', updatedAt=? WHERE status='downloading'`).run(now)
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
+  }
+
+  private row(sql: string, ...params: (string | number | null)[]): Row | undefined {
+    return this.db.prepare(sql).get(...params) as Row | undefined
+  }
+
+  private rows(sql: string, ...params: (string | number | null)[]): Row[] {
+    return this.db.prepare(sql).all(...params) as Row[]
+  }
+
+  private setting(key: string): string | null {
+    const row = this.row('SELECT value FROM settings WHERE key=?', key)
+    return row ? String(row.value) : null
+  }
+
+  private setSetting(key: string, value: string): void {
+    this.db
+      .prepare('INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      .run(key, value)
+  }
+
+  private deleteSetting(key: string): void {
+    this.db.prepare('DELETE FROM settings WHERE key=?').run(key)
+  }
+
+  private boolSetting(key: string, fallback: boolean): boolean {
+    const value = this.setting(key)
+    return value === null ? fallback : value === '1'
+  }
+
+  private numSetting(key: string, fallback: number): number {
+    const value = this.setting(key)
+    if (value === null) return fallback
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
+
+  private account(accountId: string): Account {
+    const row = this.row('SELECT * FROM accounts WHERE id=?', accountId)
+    if (!row) throw new AppError('ACCOUNT_NOT_FOUND', '账号不存在，请重新选择。')
+    return mapAccount(row)
+  }
+
+  private saveWork(work: Work): void {
+    this.db
+      .prepare(
+        `INSERT INTO works(platform, id, title, author, authorId, authorSecUid, xsecToken, publishedAt, coverUrl, mediaType, isLive, durationMs)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(platform, id) DO UPDATE SET
+          title=excluded.title, author=excluded.author,
+          authorId=CASE WHEN excluded.authorId<>'' THEN excluded.authorId ELSE works.authorId END,
+          authorSecUid=COALESCE(excluded.authorSecUid, works.authorSecUid),
+          xsecToken=COALESCE(excluded.xsecToken, works.xsecToken),
+          publishedAt=excluded.publishedAt,
+          coverUrl=COALESCE(excluded.coverUrl, works.coverUrl),
+          mediaType=excluded.mediaType, isLive=excluded.isLive,
+          durationMs=COALESCE(works.durationMs, excluded.durationMs)`
+      )
+      .run(
+        work.platform,
+        work.id,
+        work.title,
+        work.author,
+        work.authorId ?? '',
+        work.authorSecUid ?? null,
+        work.xsecToken ?? null,
+        work.publishedAt,
+        work.coverUrl,
+        work.mediaType,
+        work.isLive ? 1 : 0,
+        work.durationMs ?? null
+      )
+  }
+
+  // ---------------------------------------------------------------- accounts
+
+  accounts(): Account[] {
+    return this.rows('SELECT * FROM accounts ORDER BY createdAt ASC, id ASC').map(mapAccount)
+  }
+
+  createAccount(input: { id: string; platform: string; name: string; now: number }): Account {
+    this.db
+      .prepare('INSERT INTO accounts(id, platform, name, createdAt) VALUES(?,?,?,?)')
+      .run(input.id, input.platform, input.name, input.now)
+    return this.account(input.id)
+  }
+
+  renameAccount(input: { accountId: string; name: string }): Account {
+    this.account(input.accountId)
+    this.db.prepare('UPDATE accounts SET name=? WHERE id=?').run(input.name, input.accountId)
+    return this.account(input.accountId)
+  }
+
+  deleteAccount(input: { accountId: string }): null {
+    const account = this.account(input.accountId)
+    this.db.prepare('DELETE FROM accounts WHERE id=?').run(input.accountId)
+    if (this.setting(`activeAccount:${account.platform}`) === input.accountId)
+      this.deleteSetting(`activeAccount:${account.platform}`)
+    return null
+  }
+
+  bindAccount(input: {
+    accountId: string
+    remoteId: string
+    nickname: string
+    avatarUrl: string | null
+    verifiedAt: number
+  }): Account {
+    const account = this.account(input.accountId)
+    if (account.remoteId && account.remoteId !== input.remoteId)
+      throw new AppError('IDENTITY_MISMATCH', '当前登录的账号不是这个账号，请切换回原账号后重试。')
+    const duplicate = this.row(
+      'SELECT id FROM accounts WHERE platform=? AND remoteId=? AND id<>?',
+      account.platform,
+      input.remoteId,
+      account.id
+    )
+    if (duplicate)
+      throw new AppError('DUPLICATE_ACCOUNT', '这个账号已经添加过了，请切换到已有账号。')
+    this.db
+      .prepare(
+        'UPDATE accounts SET remoteId=?, nickname=?, avatarUrl=?, lastVerifiedAt=? WHERE id=?'
+      )
+      .run(input.remoteId, input.nickname, input.avatarUrl, input.verifiedAt, account.id)
+    return this.account(account.id)
+  }
+
+  // ------------------------------------------------------------- preferences
+
+  preferences(): AppPreferences {
+    const downloadContent = downloadContentSchema.parse({
+      video: this.boolSetting('download.video', true),
+      images: this.boolSetting('download.images', true),
+      liveVideos: this.boolSetting('download.liveVideos', true),
+      music: this.boolSetting('download.music', true),
+      cover: this.boolSetting('download.cover', true)
+    })
+    const shortcuts: Record<string, string> = {}
+    for (const id of shortcutActionIds) shortcuts[id] = this.setting(`shortcut.${id}`) ?? shortcutActions[id].key
+    const base = {
+      volume: this.numSetting('playback.volume', 0.5),
+      speed: this.numSetting('playback.speed', 1),
+      continuous: this.boolSetting('playback.continuous', true),
+      autoplay: this.boolSetting('playback.autoplay', true),
+      seekStep: Math.round(this.numSetting('playback.seekStep', 5)),
+      shortcuts
+    }
+    const parsed = playbackPreferencesSchema.safeParse(base)
+    const playback = parsed.success
+      ? parsed.data
+      : playbackPreferencesSchema.parse({ ...base, shortcuts: undefined })
+    return { downloadRoot: this.setting('downloadRoot') ?? '', downloadContent, playback }
+  }
+
+  updatePreferences(patch: PreferencesUpdate): AppPreferences {
+    if (patch.downloadRoot !== undefined) {
+      const root = patch.downloadRoot.trim()
+      if (root) this.setSetting('downloadRoot', root)
+      else this.deleteSetting('downloadRoot')
+    }
+    if (patch.downloadContent) {
+      for (const key of ['video', 'images', 'liveVideos', 'music', 'cover'] as const) {
+        const value = patch.downloadContent[key]
+        if (value !== undefined) this.setSetting(`download.${key}`, value ? '1' : '0')
+      }
+    }
+    if (patch.playback) {
+      const p = patch.playback
+      if (p.volume !== undefined) this.setSetting('playback.volume', String(p.volume))
+      if (p.speed !== undefined) this.setSetting('playback.speed', String(p.speed))
+      if (p.continuous !== undefined) this.setSetting('playback.continuous', p.continuous ? '1' : '0')
+      if (p.autoplay !== undefined) this.setSetting('playback.autoplay', p.autoplay ? '1' : '0')
+      if (p.seekStep !== undefined) this.setSetting('playback.seekStep', String(p.seekStep))
+      if (p.shortcuts) {
+        const current = this.preferences().playback.shortcuts as Record<string, string>
+        const merged: Record<string, string> = { ...current }
+        for (const [id, key] of Object.entries(p.shortcuts)) {
+          if (!shortcutActionIds.includes(id as never)) throw new AppError('INVALID_INPUT', '不支持的自定义快捷键。')
+          merged[id] = key ?? 'None'
+        }
+        const values = Object.values(merged).filter((key) => key !== 'None')
+        if (new Set(values).size !== values.length)
+          throw new AppError('INVALID_INPUT', '快捷键不能重复，请先调整冲突的按键。')
+        const valid = playbackPreferencesSchema.safeParse({
+          ...this.preferences().playback,
+          shortcuts: merged
+        })
+        if (!valid.success) throw new AppError('INVALID_INPUT', '快捷键设置无效。')
+        for (const [id, key] of Object.entries(merged)) this.setSetting(`shortcut.${id}`, key)
+      }
+    }
+    return this.preferences()
+  }
+
+  // ---------------------------------------------------------------- likes
+
+  checkpoint(accountId: string): { cursor: string; hasMore: boolean } | null {
+    const row = this.row('SELECT cursor, hasMore FROM checkpoints WHERE accountId=?', accountId)
+    return row ? { cursor: String(row.cursor), hasMore: !!row.hasMore } : null
+  }
+
+  collection(accountId: string): CollectionTask | null {
+    const row = this.row('SELECT * FROM collection_tasks WHERE accountId=?', accountId)
+    if (!row) return null
+    return {
+      id: String(row.id),
+      accountId: String(row.accountId),
+      platform: String(row.platform),
+      mode: row.mode,
+      phase: row.phase,
+      status: row.status,
+      cursor: String(row.cursor),
+      backfillCursor: row.backfillCursor == null ? null : String(row.backfillCursor),
+      pages: Number(row.pages),
+      received: Number(row.received),
+      added: Number(row.added),
+      reason: row.reason == null ? null : String(row.reason),
+      errorCode: row.errorCode == null ? null : String(row.errorCode),
+      updatedAt: Number(row.updatedAt)
+    }
+  }
+
+  private requireCollection(accountId: string, taskId: string): CollectionTask {
+    const task = this.collection(accountId)
+    if (!task || task.id !== taskId) throw new AppError('TASK_NOT_FOUND', '采集任务不存在或已被替换。')
+    return task
+  }
+
+  collectionCreate(input: { accountId: string; id: string; mode: 'new' | 'full' }): CollectionTask {
+    return this.tx(() => {
+      const account = this.account(input.accountId)
+      const previous = this.collection(input.accountId)
+      const now = Date.now()
+      if (input.mode === 'full' && previous && previous.status !== 'completed') {
+        this.db
+          .prepare(
+            `UPDATE collection_tasks SET status='running', reason=NULL, errorCode=NULL, updatedAt=? WHERE accountId=? AND id=?`
+          )
+          .run(now, input.accountId, previous.id)
+        return this.collection(input.accountId)!
+      }
+      if (input.mode !== 'full' && previous && previous.status !== 'completed')
+        throw new AppError('TASK_INCOMPLETE', '请先继续或停止未完成的采集任务，再开始新的采集。')
+      const saved = this.checkpoint(input.accountId)
+      let phase: 'head' | 'backfill'
+      let cursor: string
+      const backfillCursor: string | null = null
+      if (input.mode === 'new') {
+        phase = 'head'
+        cursor = '0'
+      } else {
+        phase = 'backfill'
+        cursor = saved?.hasMore ? saved.cursor : '0'
+      }
+      this.db.prepare('DELETE FROM collection_tasks WHERE accountId=?').run(input.accountId)
+      this.db
+        .prepare(
+          `INSERT INTO collection_tasks(accountId, id, platform, mode, phase, status, cursor, backfillCursor, updatedAt)
+           VALUES(?,?,?,?,?,'running',?,?,?)`
+        )
+        .run(input.accountId, input.id, account.platform, input.mode, phase, cursor, backfillCursor, now)
+      return this.collection(input.accountId)!
+    })
+  }
+
+  collectionAbort(input: { accountId: string; taskId: string }): null {
+    this.db
+      .prepare('DELETE FROM collection_tasks WHERE accountId=? AND id=?')
+      .run(input.accountId, input.taskId)
+    return null
+  }
+
+  collectionUpdate(input: {
+    accountId: string
+    taskId: string
+    status: CollectionTask['status']
+    reason: string | null
+    errorCode?: string | null
+  }): CollectionTask {
+    return this.tx(() => {
+      const task = this.requireCollection(input.accountId, input.taskId)
+      if (input.status === 'paused' && task.status !== 'running') return task
+      if (input.status === 'running' && task.status === 'completed')
+        throw new AppError('NO_MORE', '本轮任务已经结束，可使用采集新增检查新增。')
+      if (task.status !== 'completed')
+        this.db
+          .prepare(
+            `UPDATE collection_tasks SET status=?, reason=?, errorCode=?, updatedAt=? WHERE accountId=? AND id=?`
+          )
+          .run(input.status, input.reason, input.errorCode ?? null, Date.now(), input.accountId, input.taskId)
+      return this.collection(input.accountId)!
+    })
+  }
+
+  private saveLikedItems(
+    account: Account,
+    items: Work[],
+    now: number
+  ): { received: number; added: number; previouslyCollected: number } {
+    let added = 0
+    let previouslyCollected = 0
+    let seq = Number(this.setting(`likeSeq:${account.id}`) ?? '0') || 0
+    const exists = this.db.prepare('SELECT 1 FROM account_items WHERE accountId=? AND workId=?')
+    const insert = this.db.prepare(
+      'INSERT INTO account_items(accountId, platform, workId, firstSeen, likeOrder) VALUES(?,?,?,?,?)'
+    )
+    const seen = new Set<string>()
+    for (const item of items) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      this.saveWork(item)
+      if (exists.get(account.id, item.id)) {
+        previouslyCollected += 1
+        continue
+      }
+      seq += 1
+      insert.run(account.id, account.platform, item.id, now, seq)
+      added += 1
+    }
+    this.setSetting(`likeSeq:${account.id}`, String(seq))
+    return { received: items.length, added, previouslyCollected }
+  }
+
+  saveCollectionPage(input: {
+    accountId: string
+    taskId: string
+    remoteId: string
+    checkpointCursor: string
+    requestCursor: string
+    traversedCursors: string[]
+    items: Work[]
+    cursor: string
+    hasMore: boolean
+  }): CollectionTask {
+    return this.tx(() => {
+      const account = this.account(input.accountId)
+      if (!account.remoteId || account.remoteId !== input.remoteId)
+        throw new AppError('IDENTITY_MISMATCH', '登录的账号与当前账号不一致，请重新登录该账号。')
+      const task = this.requireCollection(input.accountId, input.taskId)
+      const anchor = input.checkpointCursor
+      const cursors = input.traversedCursors
+      if (task.status !== 'running' || task.cursor !== anchor)
+        throw new AppError('CANCELLED', '任务已暂停或断点已变化，本页未保存。')
+      if (
+        !cursors.length ||
+        cursors.length > 6 ||
+        cursors[0] !== anchor ||
+        cursors.at(-1) !== input.requestCursor ||
+        new Set(cursors).size !== cursors.length ||
+        cursors.some((cursor) => !validCursor(cursor) || this.usedCursor(task.id, task.phase, cursor))
+      )
+        throw new AppError('CURSOR_STALLED', '分页探查路径无效或出现循环，原断点未推进。')
+      if (
+        input.hasMore &&
+        (!input.items.length ||
+          cursors.includes(input.cursor) ||
+          this.usedCursor(task.id, task.phase, input.cursor))
+      )
+        throw new AppError('CURSOR_STALLED', '出现重复游标或异常空页，已暂停且未推进断点。')
+      const insertCursor = this.db.prepare('INSERT INTO collection_cursors VALUES(?,?,?)')
+      for (const cursor of cursors) insertCursor.run(task.id, task.phase, cursor)
+      const now = Date.now()
+      const result = this.saveLikedItems(account, input.items, now)
+      let phase = task.phase
+      let cursor = input.cursor
+      let status: CollectionTask['status'] = 'running'
+      let reason: string | null = null
+      if (task.phase === 'head') {
+        if (result.previouslyCollected > 0) {
+          status = 'completed'
+          reason =
+            result.added > 0
+              ? '已采集新增内容，遇到已采集过的作品后停止。'
+              : '没有新增内容，已遇到已采集过的作品。'
+          cursor = '0'
+        } else if (!input.hasMore) {
+          status = 'completed'
+          reason = '平台已返回列表末尾，没有更多新增。'
+          cursor = '0'
+        }
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO checkpoints(accountId, cursor, hasMore) VALUES(?,?,?)
+             ON CONFLICT(accountId) DO UPDATE SET cursor=excluded.cursor, hasMore=excluded.hasMore`
+          )
+          .run(input.accountId, input.hasMore ? input.cursor : '0', input.hasMore ? 1 : 0)
+        if (!input.hasMore) {
+          status = 'completed'
+          reason = '平台已返回列表末尾。'
+          cursor = '0'
+        }
+      }
+      this.db
+        .prepare(
+          `UPDATE collection_tasks SET phase=?, cursor=?, status=?, pages=pages+1, received=received+?, added=added+?,
+            reason=?, errorCode=NULL, updatedAt=? WHERE accountId=? AND id=?`
+        )
+        .run(
+          phase,
+          cursor,
+          status,
+          result.received,
+          result.added,
+          reason,
+          now,
+          input.accountId,
+          task.id
+        )
+      return this.collection(input.accountId)!
+    })
+  }
+
+  private usedCursor(taskId: string, phase: string, cursor: string): boolean {
+    return !!this.row(
+      'SELECT 1 FROM collection_cursors WHERE taskId=? AND phase=? AND cursor=?',
+      taskId,
+      phase,
+      cursor
+    )
+  }
+
+  private usedSavedCursor(taskId: string, scope: string, cursor: string): boolean {
+    return !!this.row(
+      'SELECT 1 FROM saved_cursors WHERE taskId=? AND scope=? AND cursor=?',
+      taskId,
+      scope,
+      cursor
+    )
+  }
+
+  // -------------------------------------------------------------- favorites
+
+  favorites(accountId: string): FavoritesTask | null {
+    const row = this.row('SELECT * FROM saved_tasks WHERE accountId=?', accountId)
+    if (!row) return null
+    const counts = this.row(
+      `SELECT count(*) AS foldersTotal, COALESCE(sum(completed),0) AS foldersDone FROM saved_jobs WHERE taskId=?`,
+      String(row.id)
+    ) as Row
+    let folderTitle: string | null = null
+    if (row.folderId) {
+      const folder = this.row(
+        'SELECT title FROM saved_folders WHERE accountId=? AND id=?',
+        accountId,
+        String(row.folderId)
+      )
+      folderTitle = folder ? String(folder.title) : null
+    }
+    return {
+      id: String(row.id),
+      accountId: String(row.accountId),
+      platform: String(row.platform),
+      stage: row.stage,
+      folderId: row.folderId == null ? null : String(row.folderId),
+      folderTitle,
+      cursor: String(row.cursor),
+      status: row.status,
+      pages: Number(row.pages),
+      received: Number(row.received),
+      added: Number(row.added),
+      foldersDone: Number(counts.foldersDone),
+      foldersTotal: Number(counts.foldersTotal),
+      reason: row.reason == null ? null : String(row.reason),
+      errorCode: row.errorCode == null ? null : String(row.errorCode),
+      updatedAt: Number(row.updatedAt)
+    }
+  }
+
+  private requireFavorites(accountId: string, taskId: string): FavoritesTask {
+    const task = this.favorites(accountId)
+    if (!task || task.id !== taskId) throw new AppError('TASK_NOT_FOUND', '收藏同步任务不存在或已被替换。')
+    return task
+  }
+
+  favoritesCreate(input: { accountId: string; id: string; stage?: 'all' | 'new' }): FavoritesTask {
+    return this.tx(() => {
+      const account = this.account(input.accountId)
+      this.db.prepare('DELETE FROM saved_tasks WHERE accountId=?').run(input.accountId)
+      this.db
+        .prepare(
+          `INSERT INTO saved_tasks(accountId, id, platform, stage, folderId, cursor, status, updatedAt)
+           VALUES(?,?,?,?,NULL,'0','running',?)`
+        )
+        .run(input.accountId, input.id, account.platform, input.stage ?? 'all', Date.now())
+      return this.favorites(input.accountId)!
+    })
+  }
+
+  favoritesAbort(input: { accountId: string; taskId: string }): null {
+    this.db
+      .prepare('DELETE FROM saved_tasks WHERE accountId=? AND id=?')
+      .run(input.accountId, input.taskId)
+    return null
+  }
+
+  favoritesUpdate(input: {
+    accountId: string
+    taskId: string
+    status: FavoritesTask['status']
+    reason: string | null
+    errorCode?: string | null
+  }): FavoritesTask {
+    return this.tx(() => {
+      const task = this.requireFavorites(input.accountId, input.taskId)
+      if (input.status === 'paused' && task.status !== 'running') return task
+      if (input.status === 'running' && task.status === 'completed')
+        throw new AppError('NO_MORE', '本轮收藏采集已经完成，可使用采集新增检查新增。')
+      if (task.status !== 'completed')
+        this.db
+          .prepare(
+            `UPDATE saved_tasks SET status=?, reason=?, errorCode=?, updatedAt=? WHERE accountId=? AND id=?`
+          )
+          .run(input.status, input.reason, input.errorCode ?? null, Date.now(), input.accountId, input.taskId)
+      return this.favorites(input.accountId)!
+    })
+  }
+
+  private saveSavedItems(
+    account: Account,
+    items: Work[],
+    now: number
+  ): { added: number; known: number } {
+    let added = 0
+    let known = 0
+    const seen = new Set<string>()
+    const insert = this.db.prepare(
+      'INSERT OR IGNORE INTO saved_items(accountId, platform, workId, firstSeen) VALUES(?,?,?,?)'
+    )
+    for (const item of items) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      this.saveWork(item)
+      const result = insert.run(account.id, account.platform, item.id, now)
+      if (Number(result.changes)) added += 1
+      else known += 1
+    }
+    return { added, known }
+  }
+
+  private nextJob(taskId: string): { folderId: string; cursor: string } | null {
+    const row = this.row(
+      'SELECT folderId, cursor FROM saved_jobs WHERE taskId=? AND completed=0 ORDER BY position ASC LIMIT 1',
+      taskId
+    )
+    return row ? { folderId: String(row.folderId), cursor: String(row.cursor) } : null
+  }
+
+  favoritesSavePage(input: {
+    accountId: string
+    taskId: string
+    remoteId: string
+    stage: 'all' | 'new' | 'folders' | 'folder'
+    folderId: string | null
+    requestCursor: string
+    cursor: string
+    hasMore: boolean
+    items?: Work[]
+    folders?: { id: string; title: string; remoteCount: number; coverUrl?: string | null }[]
+    traversedCursors?: string[]
+  }): FavoritesTask {
+    return this.tx(() => {
+      const account = this.account(input.accountId)
+      if (!account.remoteId || account.remoteId !== input.remoteId)
+        throw new AppError('IDENTITY_MISMATCH', '登录的账号与当前账号不一致，请重新登录该账号。')
+      const task = this.requireFavorites(input.accountId, input.taskId)
+      if (task.status !== 'running') throw new AppError('CANCELLED', '任务已暂停或停止，本页未保存。')
+      if (
+        task.stage !== input.stage ||
+        (input.stage === 'folder' && task.folderId !== input.folderId)
+      )
+        throw new AppError('CANCELLED', '收藏同步阶段已变化，本页未保存。')
+      const scope = `${input.stage}:${input.folderId ?? ''}`
+      const cursors = input.traversedCursors ?? [input.requestCursor]
+      if (
+        !cursors.length ||
+        cursors.length > 6 ||
+        cursors[0] !== task.cursor ||
+        cursors.at(-1) !== input.requestCursor ||
+        new Set(cursors).size !== cursors.length ||
+        cursors.some(
+          (cursor) => !validCursor(cursor) || this.usedSavedCursor(task.id, scope, cursor)
+        )
+      )
+        throw new AppError('CURSOR_STALLED', '收藏分页探查路径无效或出现循环，原断点未推进。')
+      const listed =
+        input.stage === 'folders' ? (input.folders?.length ?? 0) : (input.items?.length ?? 0)
+      if (
+        input.hasMore &&
+        (!listed ||
+          cursors.includes(input.cursor) ||
+          this.usedSavedCursor(task.id, scope, input.cursor))
+      )
+        throw new AppError('CURSOR_STALLED', '收藏分页出现重复游标或异常空页，已暂停且未推进断点。')
+      const insertCursor = this.db.prepare('INSERT INTO saved_cursors VALUES(?,?,?)')
+      for (const cursor of cursors) insertCursor.run(task.id, scope, cursor)
+      const now = Date.now()
+      let added = 0
+      let received = 0
+      let stage = input.stage
+      let folderId = input.folderId
+      let cursor = input.cursor
+      let status: FavoritesTask['status'] = 'running'
+      let reason: string | null = null
+
+      if (input.stage === 'all') {
+        const items = input.items ?? []
+        received = items.length
+        added = this.saveSavedItems(account, items, now).added
+        if (!input.hasMore) {
+          stage = 'folders'
+          cursor = '0'
+          folderId = null
+        }
+      } else if (input.stage === 'new') {
+        const items = input.items ?? []
+        received = items.length
+        const saved = this.saveSavedItems(account, items, now)
+        added = saved.added
+        if (saved.known > 0 || !input.hasMore) {
+          status = 'completed'
+          cursor = '0'
+          reason =
+            saved.known > 0
+              ? added > 0
+                ? '已采集新增收藏，遇到已收藏作品后停止。'
+                : '没有新增收藏，已遇到已收藏作品。'
+              : '平台已返回列表末尾，没有更多新增。'
+        }
+      } else if (input.stage === 'folders') {
+        const folders = input.folders ?? []
+        received = folders.length
+        const findFolder = this.db.prepare('SELECT 1 FROM saved_folders WHERE accountId=? AND id=?')
+        const upsertFolder = this.db.prepare(
+          `INSERT INTO saved_folders(accountId, id, title, remoteCount, coverUrl, seenRun) VALUES(?,?,?,?,?,?)
+           ON CONFLICT(accountId, id) DO UPDATE SET
+            title=excluded.title, remoteCount=excluded.remoteCount,
+            coverUrl=COALESCE(excluded.coverUrl, saved_folders.coverUrl), seenRun=excluded.seenRun`
+        )
+        const maxPosition = Number(
+          (this.row('SELECT COALESCE(max(position),0) AS m FROM saved_jobs WHERE taskId=?', task.id) as Row).m
+        )
+        let position = maxPosition
+        const insertJob = this.db.prepare(
+          `INSERT OR IGNORE INTO saved_jobs(taskId, folderId, position, cursor, completed) VALUES(?,?,?,'0',0)`
+        )
+        const jobExists = this.db.prepare('SELECT 1 FROM saved_jobs WHERE taskId=? AND folderId=?')
+        const seenThisPage = new Set<string>()
+        for (const folder of folders) {
+          if (seenThisPage.has(folder.id)) continue
+          seenThisPage.add(folder.id)
+          if (!findFolder.get(account.id, folder.id)) added += 1
+          if (!jobExists.get(task.id, folder.id)) {
+            position += 1
+            insertJob.run(task.id, folder.id, position)
+          }
+          upsertFolder.run(
+            account.id,
+            folder.id,
+            folder.title,
+            folder.remoteCount,
+            folder.coverUrl ?? null,
+            task.id
+          )
+        }
+        if (!input.hasMore) {
+          this.db
+            .prepare(
+              'DELETE FROM saved_members WHERE accountId=? AND folderId NOT IN (SELECT id FROM saved_folders WHERE accountId=? AND seenRun=?)'
+            )
+            .run(account.id, account.id, task.id)
+          this.db.prepare('DELETE FROM saved_folders WHERE accountId=? AND seenRun<>?').run(account.id, task.id)
+          this.db
+            .prepare(
+              'DELETE FROM saved_jobs WHERE taskId=? AND folderId NOT IN (SELECT id FROM saved_folders WHERE accountId=?)'
+            )
+            .run(task.id, account.id)
+          const next = this.nextJob(task.id)
+          if (next) {
+            stage = 'folder'
+            folderId = next.folderId
+            cursor = next.cursor
+          } else {
+            status = 'completed'
+            folderId = null
+            cursor = '0'
+            reason = '收藏与收藏夹已同步完成。'
+          }
+        }
+      } else {
+        const items = input.items ?? []
+        const folder = input.folderId!
+        received = items.length
+        added = this.saveSavedItems(account, items, now).added
+        const existsMember = this.db.prepare(
+          'SELECT 1 FROM saved_members WHERE accountId=? AND folderId=? AND workId=?'
+        )
+        const insertMember = this.db.prepare(
+          'INSERT INTO saved_members(accountId, folderId, platform, workId, seenRun) VALUES(?,?,?,?,?)'
+        )
+        const markMember = this.db.prepare(
+          'UPDATE saved_members SET seenRun=?, platform=? WHERE accountId=? AND folderId=? AND workId=?'
+        )
+        for (const item of items) {
+          if (existsMember.get(account.id, folder, item.id))
+            markMember.run(task.id, account.platform, account.id, folder, item.id)
+          else insertMember.run(account.id, folder, account.platform, item.id, task.id)
+        }
+        this.db
+          .prepare('UPDATE saved_jobs SET cursor=? WHERE taskId=? AND folderId=?')
+          .run(input.cursor, task.id, folder)
+        if (!input.hasMore) {
+          this.db
+            .prepare('UPDATE saved_jobs SET completed=1, cursor=? WHERE taskId=? AND folderId=?')
+            .run(input.cursor, task.id, folder)
+          this.db
+            .prepare('DELETE FROM saved_members WHERE accountId=? AND folderId=? AND seenRun<>?')
+            .run(account.id, folder, task.id)
+          const next = this.nextJob(task.id)
+          if (next) {
+            stage = 'folder'
+            folderId = next.folderId
+            cursor = next.cursor
+          } else {
+            status = 'completed'
+            folderId = null
+            cursor = '0'
+            reason = '收藏与收藏夹已同步完成。'
+          }
+        }
+      }
+      this.db
+        .prepare(
+          `UPDATE saved_tasks SET stage=?, folderId=?, cursor=?, status=?, pages=pages+1, received=received+?,
+            added=added+?, reason=?, errorCode=NULL, updatedAt=? WHERE accountId=? AND id=?`
+        )
+        .run(stage, folderId, cursor, status, received, added, reason, now, account.id, task.id)
+      return this.favorites(account.id)!
+    })
+  }
+
+  favoriteFolders(accountId: string): FavoriteFolder[] {
+    return this.rows(
+      `SELECT f.id, f.title, f.remoteCount, f.coverUrl,
+        (SELECT count(*) FROM saved_members m WHERE m.accountId=f.accountId AND m.folderId=f.id) AS localCount
+       FROM saved_folders f WHERE f.accountId=? ORDER BY f.title, f.id`,
+      accountId
+    ).map((row) => ({
+      id: String(row.id),
+      title: String(row.title),
+      remoteCount: Number(row.remoteCount),
+      localCount: Number(row.localCount),
+      coverUrl: row.coverUrl == null ? null : String(row.coverUrl)
+    }))
+  }
+
+  // --------------------------------------------------------------- queries
+
+  private buildWorkScope(input: Filter): {
+    from: string
+    where: string[]
+    params: (string | number)[]
+    firstSeen: string
+    likeOrder: string
+  } {
+    const where: string[] = []
+    const params: (string | number)[] = []
+    const downloads = 'LEFT JOIN download_items d ON d.platform=w.platform AND d.workId=w.id'
+    let from: string
+    let firstSeen = 'ai.firstSeen'
+    let likeOrder = 'ai.likeOrder'
+    if (input.scope === 'likes') {
+      if (!input.accountId) throw new AppError('INVALID_INPUT', '缺少账号参数。')
+      from = `FROM account_items ai JOIN works w ON w.platform=ai.platform AND w.id=ai.workId ${downloads}`
+      where.push('ai.accountId=?')
+      params.push(input.accountId)
+    } else if (input.scope === 'favorites') {
+      if (!input.accountId) throw new AppError('INVALID_INPUT', '缺少账号参数。')
+      from = `FROM saved_items si JOIN works w ON w.platform=si.platform AND w.id=si.workId ${downloads}`
+      where.push('si.accountId=?')
+      params.push(input.accountId)
+      firstSeen = 'si.firstSeen'
+      likeOrder = 'si.firstSeen'
+    } else if (input.scope === 'folder') {
+      if (!input.accountId || !input.folderId) throw new AppError('INVALID_INPUT', '缺少收藏夹参数。')
+      from = `FROM saved_members sm JOIN works w ON w.platform=sm.platform AND w.id=sm.workId
+        LEFT JOIN saved_items si ON si.accountId=sm.accountId AND si.workId=sm.workId ${downloads}`
+      where.push('sm.accountId=?', 'sm.folderId=?')
+      params.push(input.accountId, input.folderId)
+      firstSeen = 'COALESCE(si.firstSeen,0)'
+      likeOrder = 'COALESCE(si.firstSeen,0)'
+    } else {
+      throw new AppError('INVALID_INPUT', '不支持的查询范围。')
+    }
+    if (input.search.trim()) {
+      where.push("(w.title LIKE ? ESCAPE '\\' OR w.author LIKE ? ESCAPE '\\')")
+      const like = `%${escapeLike(input.search.trim())}%`
+      params.push(like, like)
+    }
+    if (input.author) {
+      where.push('w.author=?')
+      params.push(input.author)
+    }
+    if (input.mediaType === 'video') where.push("w.mediaType='video'")
+    if (input.mediaType === 'gallery') where.push("w.mediaType='gallery'")
+    return { from, where, params, firstSeen, likeOrder }
+  }
+
+  private orderFor(input: Filter, firstSeen: string): string {
+    switch (input.sort) {
+      case 'collected':
+        return `${firstSeen} DESC, w.id DESC`
+      case 'liked':
+        return input.scope === 'likes'
+          ? `ai.likeOrder DESC, ai.firstSeen DESC, w.id DESC`
+          : `${firstSeen} DESC, w.id DESC`
+      case 'downloaded':
+        return `CASE WHEN d.status='completed' THEN 1 ELSE 0 END DESC, COALESCE(d.completedAt,0) DESC, w.publishedAt DESC, w.id DESC`
+      default:
+        return 'w.publishedAt DESC, w.id DESC'
+    }
+  }
+
+  private applyTimeFilters(
+    input: Filter,
+    where: string[],
+    params: (string | number)[]
+  ): void {
+    if (input.year === 'unknown') where.push(`NOT (${validWorkYear})`)
+    else if (typeof input.year === 'number') {
+      where.push(`${workYear}=?`)
+      params.push(input.year)
+    }
+    if (input.month != null) {
+      where.push(`${workMonth}=?`)
+      params.push(input.month)
+    }
+  }
+
+  query(input: Query): LibraryPage {
+    const base = this.buildWorkScope(input)
+    if (input.accountId) this.account(input.accountId)
+    const where = [...base.where]
+    const params = [...base.params]
+    this.applyTimeFilters(input, where, params)
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    const total = Number(
+      (this.row(`SELECT count(*) AS n ${base.from} ${whereSql}`, ...params) as Row).n
+    )
+    const select = `SELECT w.platform, w.id, w.title, w.author, w.authorId, w.authorSecUid, w.xsecToken, w.publishedAt, w.coverUrl, w.mediaType, w.isLive, w.durationMs,
+      ${base.firstSeen} AS firstSeen, CASE WHEN d.status='completed' THEN 1 ELSE 0 END AS downloaded`
+    const order = this.orderFor(input, base.firstSeen)
+    const items = this.rows(
+      `${select} ${base.from} ${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      ...params,
+      input.limit,
+      input.offset
+    ).map(mapWork)
+    const yearWhere = [...base.where, validWorkYear]
+    const years = this.rows(
+      `SELECT DISTINCT ${workYear} AS y ${base.from} WHERE ${yearWhere.join(' AND ')} ORDER BY y DESC`,
+      ...base.params
+    ).map((row) => Number(row.y))
+    return { items, total, years }
+  }
+
+  matchingWorks(input: Filter): Work[] {
+    const base = this.buildWorkScope(input)
+    if (input.accountId) this.account(input.accountId)
+    const where = [...base.where]
+    const params = [...base.params]
+    this.applyTimeFilters(input, where, params)
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    const select = `SELECT w.platform, w.id, w.title, w.author, w.authorId, w.authorSecUid, w.xsecToken, w.publishedAt, w.coverUrl, w.mediaType, w.isLive, w.durationMs,
+      ${base.firstSeen} AS firstSeen, CASE WHEN d.status='completed' THEN 1 ELSE 0 END AS downloaded`
+    const order = this.orderFor(input, base.firstSeen)
+    return this.rows(`${select} ${base.from} ${whereSql} ORDER BY ${order} LIMIT 200000`, ...params).map(mapWork)
+  }
+
+  workCover(input: { platform: string; workId: string; coverUrl: string }): { updated: boolean } {
+    const result = this.db
+      .prepare('UPDATE works SET coverUrl=? WHERE platform=? AND id=?')
+      .run(input.coverUrl, input.platform, input.workId)
+    return { updated: Number(result.changes) > 0 }
+  }
+
+  workToken(input: { platform: string; workId: string }): string | null {
+    const row = this.row(
+      'SELECT xsecToken FROM works WHERE platform=? AND id=?',
+      input.platform,
+      input.workId
+    )
+    return row?.xsecToken == null ? null : String(row.xsecToken)
+  }
+
+  saveWorkToken(input: { platform: string; workId: string; token: string }): null {
+    this.db
+      .prepare('UPDATE works SET xsecToken=? WHERE platform=? AND id=?')
+      .run(input.token, input.platform, input.workId)
+    return null
+  }
+
+  workListKind(input: { accountId: string; workId: string }): 'likes' | 'favorites' | null {
+    if (
+      this.row(
+        'SELECT 1 FROM saved_items WHERE accountId=? AND workId=?',
+        input.accountId,
+        input.workId
+      )
+    )
+      return 'favorites'
+    if (
+      this.row(
+        'SELECT 1 FROM account_items WHERE accountId=? AND workId=?',
+        input.accountId,
+        input.workId
+      )
+    )
+      return 'likes'
+    return null
+  }
+
+  // -------------------------------------------------------------- playback
+
+  playbackPosition(input: { platform: string; workId: string }): PlaybackPosition | null {
+    const row = this.row(
+      'SELECT seconds, slide, musicSeconds FROM playback_progress WHERE platform=? AND workId=?',
+      input.platform,
+      input.workId
+    )
+    return row
+      ? { seconds: Number(row.seconds), slide: Number(row.slide), musicSeconds: Number(row.musicSeconds) }
+      : null
+  }
+
+  savePlayback(input: {
+    platform: string
+    workId: string
+    position: PlaybackPosition
+  }): null {
+    this.db
+      .prepare(
+        `INSERT INTO playback_progress(platform, workId, seconds, slide, musicSeconds, updatedAt) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(platform, workId) DO UPDATE SET seconds=excluded.seconds, slide=excluded.slide, musicSeconds=excluded.musicSeconds, updatedAt=excluded.updatedAt`
+      )
+      .run(
+        input.platform,
+        input.workId,
+        input.position.seconds,
+        input.position.slide,
+        input.position.musicSeconds,
+        Date.now()
+      )
+    return null
+  }
+
+  // -------------------------------------------------------------- dispatch
+
+  call(method: string, input: any = {}): unknown {
+    switch (method) {
+      case 'sqliteVersion':
+        return String((this.row('SELECT sqlite_version() AS v') as Row).v)
+      case 'close':
+        this.db.close()
+        return null
+
+      case 'accounts':
+        return this.accounts()
+      case 'account':
+        return this.account(input.accountId)
+      case 'createAccount':
+        return this.createAccount(input)
+      case 'renameAccount':
+        return this.renameAccount(input)
+      case 'deleteAccount':
+        return this.deleteAccount(input)
+      case 'bindAccount':
+        return this.bindAccount(input)
+      case 'preferences':
+        return this.preferences()
+      case 'updatePreferences':
+        return this.updatePreferences(input)
+      case 'setting': {
+        if (input.value === undefined) return this.setting(input.key)
+        if (input.value === null) this.deleteSetting(input.key)
+        else this.setSetting(input.key, String(input.value))
+        return null
+      }
+      case 'theme': {
+        const theme = themeSchema.parse(input.theme) as Theme
+        this.setSetting('theme', theme)
+        return null
+      }
+
+      case 'checkpoint':
+        return this.checkpoint(input.accountId)
+      case 'collection':
+        return this.collection(input.accountId)
+      case 'collectionCreate':
+        return this.collectionCreate(input)
+      case 'collectionUpdate':
+        return this.collectionUpdate(input)
+      case 'collectionAbort':
+        return this.collectionAbort(input)
+      case 'saveCollectionPage':
+        return this.saveCollectionPage(input)
+
+      case 'favorites':
+        return this.favorites(input.accountId)
+      case 'favoritesCreate':
+        return this.favoritesCreate(input)
+      case 'favoritesUpdate':
+        return this.favoritesUpdate(input)
+      case 'favoritesAbort':
+        return this.favoritesAbort(input)
+      case 'favoritesSavePage':
+        return this.favoritesSavePage(input)
+      case 'favoriteFolders':
+        return this.favoriteFolders(input.accountId)
+
+      case 'query':
+        return this.query(input)
+      case 'matchingWorks':
+        return this.matchingWorks(input)
+      case 'workCover':
+        return this.workCover(input)
+      case 'workToken':
+        return this.workToken(input)
+      case 'saveWorkToken':
+        return this.saveWorkToken(input)
+      case 'workListKind':
+        return this.workListKind(input)
+      case 'workType': {
+        const row = this.row(
+          'SELECT mediaType FROM works WHERE platform=? AND id=?',
+          input.platform,
+          input.workId
+        )
+        return row ? { mediaType: row.mediaType === 'gallery' ? 'gallery' : 'video' } : null
+      }
+
+      case 'playbackPosition':
+        return this.playbackPosition(input)
+      case 'savePlayback':
+        return this.savePlayback(input)
+
+      case 'downloadCreateTask':
+        return this.downloads.createTask(input)
+      case 'downloadTasks':
+        return this.downloads.tasks()
+      case 'downloadTask':
+        return this.downloads.getTask(input.taskId)
+      case 'downloadTaskItems':
+        return this.downloads.taskItems(input.taskId)
+      case 'downloadNextTask':
+        return this.downloads.nextTask()
+      case 'downloadUpdateTask':
+        return this.downloads.updateTask(input)
+      case 'downloadTaskItemStatus':
+        return this.downloads.taskItemStatus(input)
+      case 'downloadRecalcTask':
+        return this.downloads.recalcTask(input.taskId, input.now)
+      case 'downloadClearTasks':
+        return this.downloads.clearTasks()
+      case 'downloadSaveItemMeta':
+        return this.downloads.saveItemMeta(input.platform, input.workId, input.sourceAccountId, input.meta, input.now)
+      case 'downloadEnsureItem':
+        return this.downloads.ensureItem(
+          input.platform,
+          input.workId,
+          input.sourceAccountId,
+          input.sourceType,
+          input.now
+        )
+      case 'downloadFileReset':
+        return this.downloads.resetFile(input.fileId)
+      case 'downloadSaveFiles':
+        return this.downloads.saveFiles(input.platform, input.workId, input.files)
+      case 'downloadFilesByItem':
+        return this.downloads.filesByItem(input.platform, input.workId)
+      case 'downloadFileProgress':
+        return this.downloads.fileProgress(input)
+      case 'downloadFileComplete':
+        return this.downloads.fileComplete(input)
+      case 'downloadFileFailed':
+        return this.downloads.fileFailed(input.fileId, input.error)
+      case 'downloadUpdateItemStatus':
+        return this.downloads.updateItemStatus(input)
+      case 'downloadQuery':
+        return this.downloads.query(input)
+      case 'downloadItem':
+        return this.downloads.item(input.platform, input.workId)
+      case 'downloadItemDetail':
+        return this.downloads.itemDetail(input.platform, input.workId)
+      case 'downloadDeleteItem':
+        return this.downloads.deleteItem(input.platform, input.workId)
+      case 'downloadFileById':
+        return this.downloads.fileById(input.fileId)
+      case 'downloadFolders':
+        return this.downloads.folders(input.workId, input.platform)
+      case 'downloadFolderChange':
+        return this.downloads.changeFolder(input)
+      case 'downloadAddToFolder':
+        return this.downloads.addToFolder(input)
+      case 'downloadRemoveFromFolder':
+        return this.downloads.removeFromFolder(input)
+      default:
+        throw new AppError('INVALID_COMMAND', `不支持的数据操作：${method}`)
+    }
+  }
+}
+
+export type {
+  DownloadFileInfo,
+  DownloadFolder,
+  DownloadItemDetail,
+  DownloadItemInfo,
+  DownloadPage,
+  DownloadTask,
+  DownloadTaskItem
+}

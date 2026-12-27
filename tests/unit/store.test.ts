@@ -1,0 +1,843 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Store } from '../../src/main/storage/database'
+import type {
+  Account,
+  CollectionTask,
+  DownloadFileInfo,
+  DownloadFolder,
+  DownloadItemDetail,
+  DownloadItemInfo,
+  DownloadPage,
+  DownloadTask,
+  DownloadTaskItem,
+  FavoriteFolder,
+  FavoritesTask,
+  LibraryPage,
+  Work
+} from '../../src/shared/contracts'
+import type { DownloadFileSpec, DownloadItemMetaInput } from '../../src/main/storage/protocol'
+
+const REMOTE_ID = 'MS4wLjABAAAA_abcdefgh'
+const dirs: string[] = []
+const stores: Store[] = []
+
+function createStore(): Store {
+  const dir = mkdtempSync(join(tmpdir(), 'collecthub-test-'))
+  dirs.push(dir)
+  const store = new Store(join(dir, 'test.sqlite'))
+  stores.push(store)
+  return store
+}
+
+afterEach(() => {
+  for (const store of stores.splice(0)) {
+    try {
+      store.call('close')
+    } catch {
+      /* already closed */
+    }
+  }
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function makeWork(id: string, title: string, publishedAt: number): Work {
+  return {
+    platform: 'douyin',
+    id,
+    title,
+    author: '作者甲',
+    authorId: '999900001111',
+    authorSecUid: 'MS4wLjABAAAA_abcdefgh',
+    publishedAt,
+    coverUrl: 'https://p3.douyinpic.com/cover.jpg',
+    mediaType: 'video',
+    isLive: false,
+    durationMs: 15000
+  }
+}
+
+function setupAccount(store: Store): string {
+  const accountId = randomUUID()
+  store.call('createAccount', { id: accountId, platform: 'douyin', name: '主号', now: Date.now() })
+  const bound = store.call('bindAccount', {
+    accountId,
+    remoteId: REMOTE_ID,
+    nickname: '测试昵称',
+    avatarUrl: null,
+    verifiedAt: Date.now()
+  }) as Account
+  expect(bound.remoteId).toBe(REMOTE_ID)
+  return accountId
+}
+
+function queryInput(overrides: Record<string, unknown> = {}) {
+  return {
+    scope: 'likes',
+    search: '',
+    mediaType: 'all',
+    year: null,
+    month: null,
+    sort: 'published',
+    offset: 0,
+    limit: 60,
+    ...overrides
+  }
+}
+
+describe('Store accounts and preferences', () => {
+  it('creates, renames, switches and deletes accounts while keeping the download library', () => {
+    const store = createStore()
+    expect(typeof store.call('sqliteVersion')).toBe('string')
+    const accountId = setupAccount(store)
+    store.call('renameAccount', { accountId, name: '备用号' })
+    const accounts = store.call('accounts') as Account[]
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]!.name).toBe('备用号')
+    expect(store.call('preferences')).toBeTruthy()
+    const prefs = store.call('updatePreferences', {
+      downloadRoot: '/data/media',
+      downloadContent: { cover: false, music: true },
+      playback: { volume: 0.4, speed: 1.5, seekStep: 8, shortcuts: { mute: 'KeyB' } }
+    }) as {
+      downloadRoot: string
+      downloadContent: Record<string, boolean>
+      playback: { volume: number; speed: number; seekStep: number; shortcuts: Record<string, string> }
+    }
+    expect(prefs.downloadRoot).toBe('/data/media')
+    expect(prefs.downloadContent.cover).toBe(false)
+    expect(prefs.downloadContent.music).toBe(true)
+    expect(prefs.playback).toMatchObject({ volume: 0.4, speed: 1.5, seekStep: 8 })
+    expect(prefs.playback.shortcuts.mute).toBe('KeyB')
+    expect(() =>
+      store.call('updatePreferences', { playback: { shortcuts: { mute: 'Space' } } })
+    ).toThrow(/快捷键不能重复/)
+    store.call('deleteAccount', { accountId })
+    expect(store.call('accounts')).toEqual([])
+  })
+})
+
+describe('Store like collection', () => {
+  it('collects pages, advances checkpoints, completes and prevents cursor reuse', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const taskId = randomUUID()
+    let task = store.call('collectionCreate', { accountId, id: taskId, mode: 'full' }) as CollectionTask
+    expect(task).toMatchObject({ status: 'running', phase: 'backfill', cursor: '0', pages: 0 })
+
+    task = store.call('saveCollectionPage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('101', '第一条', 1700000000), makeWork('102', '第二条', 1700000100)],
+      cursor: '500',
+      hasMore: true
+    }) as CollectionTask
+    expect(task).toMatchObject({ pages: 1, received: 2, added: 2, cursor: '500', status: 'running' })
+    expect(store.call('checkpoint', { accountId })).toEqual({ cursor: '500', hasMore: true })
+
+    task = store.call('saveCollectionPage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '500',
+      requestCursor: '500',
+      traversedCursors: ['500'],
+      items: [makeWork('103', '第三条', 1700000200), makeWork('101', '第一条', 1700000000)],
+      cursor: '0',
+      hasMore: false
+    }) as CollectionTask
+    expect(task).toMatchObject({ pages: 2, received: 4, added: 3, status: 'completed', cursor: '0' })
+    expect(store.call('checkpoint', { accountId })).toEqual({ cursor: '0', hasMore: false })
+
+    const page = store.call(
+      'query',
+      queryInput({ scope: 'likes', accountId, limit: 10 })
+    ) as LibraryPage
+    expect(page.total).toBe(3)
+    expect(page.items.map((work) => work.id)).toEqual(['103', '102', '101'])
+    expect(page.items[0]!.downloaded).toBe(false)
+    expect(page.items[0]!.firstSeen).toBeTypeOf('number')
+
+    const searched = store.call(
+      'query',
+      queryInput({ scope: 'likes', accountId, search: '第二' })
+    ) as LibraryPage
+    expect(searched.items.map((work) => work.id)).toEqual(['102'])
+
+    const published = new Date(1700000000 * 1000)
+    const yearPage = store.call(
+      'query',
+      queryInput({
+        scope: 'likes',
+        accountId,
+        year: published.getFullYear(),
+        month: published.getMonth() + 1
+      })
+    ) as LibraryPage
+    expect(yearPage.total).toBe(3)
+    expect(yearPage.years).toEqual([published.getFullYear()])
+
+    const works = store.call('matchingWorks', {
+      scope: 'likes',
+      accountId,
+      search: '',
+      mediaType: 'all',
+      year: null,
+      month: null,
+      sort: 'published'
+    }) as Work[]
+    expect(works.map((work) => work.id)).toEqual(['103', '102', '101'])
+  })
+
+  it('blocks overlapping incremental scans and validates cursors and identity', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const fullId = randomUUID()
+    store.call('collectionCreate', { accountId, id: fullId, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId,
+      taskId: fullId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('101', '第一条', 1700000000), makeWork('102', '第二条', 1700000100)],
+      cursor: '0',
+      hasMore: false
+    })
+
+    const newId = randomUUID()
+    const task = store.call('collectionCreate', {
+      accountId,
+      id: newId,
+      mode: 'new'
+    }) as CollectionTask
+    expect(task).toMatchObject({ phase: 'head', cursor: '0', mode: 'new', status: 'running' })
+    expect(() =>
+      store.call('collectionCreate', { accountId, id: randomUUID(), mode: 'new' })
+    ).toThrow(/TASK_INCOMPLETE|未完成/)
+
+    expect(() =>
+      store.call('saveCollectionPage', {
+        accountId,
+        taskId: newId,
+        remoteId: REMOTE_ID,
+        checkpointCursor: '0',
+        requestCursor: '0',
+        traversedCursors: ['0', '0'],
+        items: [makeWork('103', '第三条', 1700000200)],
+        cursor: '77',
+        hasMore: true
+      })
+    ).toThrow(/CURSOR_STALLED|分页/)
+    const still = store.call('collection', { accountId }) as CollectionTask
+    expect(still.cursor).toBe('0')
+    expect(() =>
+      store.call('saveCollectionPage', {
+        accountId,
+        taskId: newId,
+        remoteId: 'MS4wLjABAAAA_otheruser',
+        checkpointCursor: '0',
+        requestCursor: '0',
+        traversedCursors: ['0'],
+        items: [],
+        cursor: '0',
+        hasMore: false
+      })
+    ).toThrow(/IDENTITY_MISMATCH|账号/)
+  })
+
+  it('collects only new likes and stops at the first previously collected item', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const seedId = randomUUID()
+    store.call('collectionCreate', { accountId, id: seedId, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId,
+      taskId: seedId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('101', '第一条', 1700000000), makeWork('102', '第二条', 1700000100)],
+      cursor: '0',
+      hasMore: false
+    })
+
+    const newId = randomUUID()
+    let task = store.call('collectionCreate', { accountId, id: newId, mode: 'new' }) as CollectionTask
+    expect(task).toMatchObject({
+      phase: 'head',
+      cursor: '0',
+      mode: 'new',
+      status: 'running',
+      backfillCursor: null
+    })
+
+    task = store.call('saveCollectionPage', {
+      accountId,
+      taskId: newId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('103', '新作品', 1700000200)],
+      cursor: '900',
+      hasMore: true
+    }) as CollectionTask
+    expect(task).toMatchObject({ status: 'running', pages: 1, added: 1, cursor: '900' })
+
+    task = store.call('saveCollectionPage', {
+      accountId,
+      taskId: newId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '900',
+      requestCursor: '900',
+      traversedCursors: ['900'],
+      items: [makeWork('104', '新作品二', 1700000300), makeWork('101', '第一条', 1700000000)],
+      cursor: '1000',
+      hasMore: true
+    }) as CollectionTask
+    expect(task).toMatchObject({
+      status: 'completed',
+      phase: 'head',
+      pages: 2,
+      received: 3,
+      added: 2,
+      cursor: '0'
+    })
+    expect(task.reason).toContain('遇到已采集')
+    expect(store.call('checkpoint', { accountId })).toEqual({ cursor: '0', hasMore: false })
+  })
+})
+
+describe('Store favorites and folders', () => {
+  it('moves through all -> folders -> folder stages and tracks membership', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const taskId = randomUUID()
+    let task = store.call('favoritesCreate', { accountId, id: taskId }) as FavoritesTask
+    expect(task).toMatchObject({ stage: 'all', status: 'running', cursor: '0' })
+
+    task = store.call('favoritesSavePage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      stage: 'all',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('201', '收藏一', 1700000300), makeWork('202', '收藏二', 1700000400)]
+    }) as FavoritesTask
+    expect(task).toMatchObject({ stage: 'folders', added: 2, received: 2 })
+
+    task = store.call('favoritesSavePage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      stage: 'folders',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      folders: [
+        { id: '55', title: '壁纸', remoteCount: 1, coverUrl: null },
+        { id: '66', title: '音乐', remoteCount: 1, coverUrl: null }
+      ]
+    }) as FavoritesTask
+    expect(task).toMatchObject({
+      stage: 'folder',
+      folderId: '55',
+      folderTitle: '壁纸',
+      foldersTotal: 2,
+      foldersDone: 0
+    })
+
+    task = store.call('favoritesSavePage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      stage: 'folder',
+      folderId: '55',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('201', '收藏一', 1700000300), makeWork('203', '收藏三', 1700000500)]
+    }) as FavoritesTask
+    expect(task).toMatchObject({ stage: 'folder', folderId: '66', foldersDone: 1 })
+
+    task = store.call('favoritesSavePage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      stage: 'folder',
+      folderId: '66',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('202', '收藏二', 1700000400)]
+    }) as FavoritesTask
+    expect(task).toMatchObject({ status: 'completed', foldersDone: 2, folderId: null })
+
+    const folders = store.call('favoriteFolders', { accountId }) as FavoriteFolder[]
+    expect(folders).toEqual([
+      {
+        id: '55',
+        title: '壁纸',
+        remoteCount: 1,
+        localCount: 2,
+        coverUrl: null
+      },
+      {
+        id: '66',
+        title: '音乐',
+        remoteCount: 1,
+        localCount: 1,
+        coverUrl: null
+      }
+    ])
+
+    const all = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId, sort: 'collected' })
+    ) as LibraryPage
+    expect(all.total).toBe(3)
+    const folderPage = store.call(
+      'query',
+      queryInput({ scope: 'folder', accountId, folderId: '55' })
+    ) as LibraryPage
+    expect(folderPage.items.map((work) => work.id)).toEqual(['203', '201'])
+
+    const nextTaskId = randomUUID()
+    let nextTask = store.call('favoritesCreate', { accountId, id: nextTaskId }) as FavoritesTask
+    nextTask = store.call('favoritesSavePage', {
+      accountId,
+      taskId: nextTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'all',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('201', '收藏一', 1700000300)]
+    }) as FavoritesTask
+    expect(nextTask.stage).toBe('folders')
+    nextTask = store.call('favoritesSavePage', {
+      accountId,
+      taskId: nextTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'folders',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      folders: [
+        { id: '55', title: '壁纸', remoteCount: 2, coverUrl: null },
+        { id: '66', title: '音乐', remoteCount: 1, coverUrl: null }
+      ]
+    }) as FavoritesTask
+    expect(nextTask).toMatchObject({
+      stage: 'folder',
+      folderId: '55',
+      foldersTotal: 2,
+      foldersDone: 0,
+      added: 0
+    })
+  })
+
+  it('collects only new favorites and stops at the first previously collected item', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const seedId = randomUUID()
+    store.call('favoritesCreate', { accountId, id: seedId })
+    store.call('favoritesSavePage', {
+      accountId,
+      taskId: seedId,
+      remoteId: REMOTE_ID,
+      stage: 'all',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('201', '收藏一', 1700000300), makeWork('202', '收藏二', 1700000400)]
+    })
+
+    const newId = randomUUID()
+    let task = store.call('favoritesCreate', {
+      accountId,
+      id: newId,
+      stage: 'new'
+    }) as FavoritesTask
+    expect(task).toMatchObject({ stage: 'new', status: 'running', cursor: '0' })
+
+    task = store.call('favoritesSavePage', {
+      accountId,
+      taskId: newId,
+      remoteId: REMOTE_ID,
+      stage: 'new',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '500',
+      hasMore: true,
+      items: [makeWork('203', '新收藏', 1700000500)]
+    }) as FavoritesTask
+    expect(task).toMatchObject({ stage: 'new', status: 'running', pages: 1, added: 1, cursor: '500' })
+
+    task = store.call('favoritesSavePage', {
+      accountId,
+      taskId: newId,
+      remoteId: REMOTE_ID,
+      stage: 'new',
+      folderId: null,
+      requestCursor: '500',
+      traversedCursors: ['500'],
+      cursor: '900',
+      hasMore: true,
+      items: [makeWork('204', '新收藏二', 1700000600), makeWork('201', '收藏一', 1700000300)]
+    }) as FavoritesTask
+    expect(task).toMatchObject({
+      stage: 'new',
+      status: 'completed',
+      pages: 2,
+      received: 3,
+      added: 2,
+      cursor: '0'
+    })
+    expect(task.reason).toContain('遇到已收藏')
+
+    const all = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId, sort: 'collected' })
+    ) as LibraryPage
+    expect(all.total).toBe(4)
+  })
+})
+
+describe('Store download library', () => {
+  const meta: DownloadItemMetaInput = {
+    title: '第一条',
+    author: '作者甲',
+    authorId: '999900001111',
+    authorSecUid: 'MS4wLjABAAAA_abcdefgh',
+    publishedAt: 1700000000,
+    coverUrl: 'https://p3.douyinpic.com/cover.jpg',
+    mediaType: 'video',
+    isLive: false,
+    durationMs: 15000,
+    likeCount: 12,
+    commentCount: 3,
+    collectCount: 4,
+    shareCount: 5,
+    sourceUrl: 'https://www.douyin.com/video/101',
+    sourceType: 'likes',
+    videoWidth: 1920,
+    videoHeight: 1080,
+    videoFps: 60,
+    videoBitrate: 5000,
+    videoCodec: 'H.265',
+    qualityLabel: '原画 1080p 60fps H.265',
+    dirPath: '/data/media/douyin/999900001111/101',
+    tags: ['旅行', '美食']
+  }
+
+  const files: DownloadFileSpec[] = [
+    {
+      kind: 'video',
+      indexNo: 0,
+      fileName: 'video.mp4',
+      filePath: '/data/media/douyin/999900001111/101/video.mp4',
+      mimeType: 'video/mp4',
+      sizeBytes: 1000,
+      width: 1920,
+      height: 1080
+    },
+    {
+      kind: 'cover',
+      indexNo: 0,
+      fileName: 'cover.jpg',
+      filePath: '/data/media/douyin/999900001111/101/cover.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 100,
+      width: null,
+      height: null
+    }
+  ]
+
+  it('snapshots metadata, tracks files, keeps completed files and manages folders', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const now = Date.now()
+    const likesId = randomUUID()
+    store.call('collectionCreate', { accountId, id: likesId, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId,
+      taskId: likesId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('101', '第一条', 1700000000), makeWork('102', '第二条', 1700000100)],
+      cursor: '0',
+      hasMore: false
+    })
+
+    const taskId = randomUUID()
+    const task = store.call('downloadCreateTask', {
+      id: taskId,
+      accountId,
+      platform: 'douyin',
+      source: 'likes',
+      items: [
+        { platform: 'douyin', workId: '101' },
+        { platform: 'douyin', workId: '102' },
+        { platform: 'douyin', workId: '101' }
+      ],
+      now
+    }) as DownloadTask
+    expect(task).toMatchObject({ status: 'waiting', total: 2, pending: 2, success: 0 })
+    const items = store.call('downloadTaskItems', { taskId }) as DownloadTaskItem[]
+    expect(items.map((item) => item.workId)).toEqual(['101', '102'])
+    expect(items[0]!.title).toBe('第一条')
+
+    store.call('downloadUpdateTask', { taskId, status: 'running' })
+    store.call('downloadTaskItemStatus', { taskId, platform: 'douyin', workId: '101', status: 'inflight' })
+    store.call('downloadSaveItemMeta', {
+      platform: 'douyin',
+      workId: '101',
+      sourceAccountId: accountId,
+      sourceType: 'likes',
+      meta,
+      now
+    })
+    const saved = store.call('downloadSaveFiles', {
+      platform: 'douyin',
+      workId: '101',
+      files
+    }) as DownloadFileInfo[]
+    expect(saved.map((file) => file.kind)).toEqual(['video', 'cover'])
+    expect(saved[0]).toMatchObject({
+      fileName: 'video.mp4',
+      filePath: '/data/media/douyin/999900001111/101/video.mp4',
+      status: 'pending',
+      downloadedBytes: 0,
+      url: null
+    })
+
+    store.call('downloadFileProgress', {
+      fileId: saved[0]!.id,
+      downloadedBytes: 500,
+      sizeBytes: 1000,
+      status: 'downloading'
+    })
+    let item = store.call('downloadItem', { platform: 'douyin', workId: '101' }) as DownloadItemInfo
+    expect(item).toMatchObject({
+      status: 'downloading',
+      totalFiles: 2,
+      completedFiles: 0,
+      totalBytes: 1100,
+      downloadedBytes: 500,
+      tags: ['旅行', '美食'],
+      videoCodec: 'H.265',
+      qualityLabel: '原画 1080p 60fps H.265'
+    })
+
+    store.call('downloadFileComplete', {
+      fileId: saved[0]!.id,
+      fileName: 'video.mp4',
+      filePath: '/data/media/douyin/999900001111/101/video.mp4',
+      mimeType: 'video/mp4',
+      sizeBytes: 1000,
+      now
+    })
+    item = store.call('downloadItem', { platform: 'douyin', workId: '101' }) as DownloadItemInfo
+    expect(item).toMatchObject({ completedFiles: 1, totalFiles: 2, downloadedBytes: 1000 })
+    const completedFiles = store.call('downloadFilesByItem', {
+      platform: 'douyin',
+      workId: '101'
+    }) as DownloadFileInfo[]
+    expect(completedFiles[0]).toMatchObject({
+      kind: 'video',
+      status: 'completed',
+      url: 'collecthub://local/' + saved[0]!.id
+    })
+
+    const resaved = store.call('downloadSaveFiles', {
+      platform: 'douyin',
+      workId: '101',
+      files: [
+        { ...files[0]!, fileName: 'other.mp4', filePath: '/other/video.mp4', sizeBytes: 50 },
+        { ...files[1]!, sizeBytes: 200 }
+      ]
+    }) as DownloadFileInfo[]
+    const videoFile = resaved.find((file) => file.kind === 'video')!
+    expect(videoFile.filePath).toBe('/data/media/douyin/999900001111/101/video.mp4')
+    expect(videoFile.sizeBytes).toBe(1000)
+    expect(videoFile.status).toBe('completed')
+    const coverFile = resaved.find((file) => file.kind === 'cover')!
+    expect(coverFile.sizeBytes).toBe(200)
+    expect(coverFile.status).toBe('pending')
+
+    store.call('downloadFileFailed', { fileId: coverFile.id, error: 'network down' })
+    store.call('downloadFileReset', { fileId: coverFile.id })
+    const resetCover = (store.call('downloadFilesByItem', {
+      platform: 'douyin',
+      workId: '101'
+    }) as DownloadFileInfo[]).find((file) => file.kind === 'cover')!
+    expect(resetCover).toMatchObject({ status: 'pending', downloadedBytes: 0, error: null })
+
+    store.call('downloadUpdateItemStatus', {
+      platform: 'douyin',
+      workId: '101',
+      status: 'completed',
+      now
+    })
+    store.call('downloadTaskItemStatus', { taskId, platform: 'douyin', workId: '101', status: 'completed' })
+
+    store.call('downloadFolderChange', { action: 'create', name: '壁纸' })
+    const folders = store.call('downloadFolders') as DownloadFolder[]
+    expect(folders).toHaveLength(1)
+    expect(folders[0]).toMatchObject({ title: '壁纸', count: 0 })
+    store.call('downloadAddToFolder', {
+      items: [{ platform: 'douyin', workId: '101' }],
+      folderIds: [folders[0]!.id]
+    })
+    const foldersForWork = store.call('downloadFolders', {
+      platform: 'douyin',
+      workId: '101'
+    }) as DownloadFolder[]
+    expect(foldersForWork[0]).toMatchObject({ count: 1, included: true })
+
+    const page = store.call(
+      'downloadQuery',
+      queryInput({
+        scope: 'downloads',
+        folderId: String(folders[0]!.id),
+        search: '第一',
+        sort: 'downloaded'
+      })
+    ) as DownloadPage
+    expect(page.total).toBe(1)
+    expect(page.items[0]).toMatchObject({
+      workId: '101',
+      title: '第一条',
+      status: 'completed',
+      mediaType: 'video',
+      sourceType: 'likes'
+    })
+    const withFolders = store.call('downloadItem', { platform: 'douyin', workId: '101' }) as DownloadItemInfo
+    expect(withFolders.folderIds).toEqual([folders[0]!.id])
+    expect(withFolders.tags).toEqual(['旅行', '美食'])
+
+    store.call('savePlayback', {
+      platform: 'douyin',
+      workId: '101',
+      position: { seconds: 12.5, slide: 0, musicSeconds: 3 }
+    })
+    const detail = store.call('downloadItemDetail', {
+      platform: 'douyin',
+      workId: '101'
+    }) as DownloadItemDetail
+    expect(detail.accountName).toBe('主号')
+    expect(detail.progress).toEqual({ seconds: 12.5, slide: 0, musicSeconds: 3 })
+    expect(detail.files).toHaveLength(2)
+
+    const deleted = store.call('downloadDeleteItem', { platform: 'douyin', workId: '101' }) as {
+      dirPath: string
+      filePaths: string[]
+    }
+    expect(deleted.dirPath).toBe('/data/media/douyin/999900001111/101')
+    expect(deleted.filePaths.sort()).toEqual([
+      '/data/media/douyin/999900001111/101/cover.jpg',
+      '/data/media/douyin/999900001111/101/video.mp4'
+    ])
+    expect(store.call('downloadItem', { platform: 'douyin', workId: '101' })).toBeNull()
+  })
+
+  it('recalculates task states and clears finished history', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const taskId = randomUUID()
+    const now = Date.now()
+    store.call('downloadCreateTask', {
+      id: taskId,
+      accountId,
+      platform: 'douyin',
+      source: 'favorites',
+      items: [
+        { platform: 'douyin', workId: '301' },
+        { platform: 'douyin', workId: '302' }
+      ],
+      now
+    })
+    store.call('downloadUpdateTask', { taskId, status: 'running' })
+    store.call('downloadTaskItemStatus', { taskId, platform: 'douyin', workId: '301', status: 'completed' })
+    store.call('downloadTaskItemStatus', {
+      taskId,
+      platform: 'douyin',
+      workId: '302',
+      status: 'failed',
+      reason: '网络失败',
+      errorCode: 'DOWNLOAD_NETWORK'
+    })
+    const partial = store.call('downloadRecalcTask', { taskId, now }) as DownloadTask
+    expect(partial).toMatchObject({ status: 'partial', success: 1, failed: 1, pending: 0, inflight: 0 })
+    expect(partial.errorReason).toContain('失败')
+
+    store.call('downloadTaskItemStatus', { taskId, platform: 'douyin', workId: '302', status: 'pending' })
+    const waiting = store.call('downloadUpdateTask', { taskId, status: 'running' }) as DownloadTask
+    expect(waiting.status).toBe('running')
+    store.call('downloadTaskItemStatus', { taskId, platform: 'douyin', workId: '302', status: 'skipped' })
+    const completed = store.call('downloadRecalcTask', { taskId, now }) as DownloadTask
+    expect(completed).toMatchObject({ status: 'completed', success: 1, skipped: 1, failed: 0 })
+
+    store.call('downloadClearTasks')
+    expect(store.call('downloadTasks')).toEqual([])
+
+    const pausedId = randomUUID()
+    const waitingId = randomUUID()
+    store.call('downloadCreateTask', {
+      id: pausedId,
+      accountId,
+      platform: 'douyin',
+      source: 'likes',
+      items: [{ platform: 'douyin', workId: '401' }],
+      now
+    })
+    store.call('downloadUpdateTask', { taskId: pausedId, status: 'paused' })
+    const stillPaused = store.call('downloadUpdateTask', {
+      taskId: pausedId,
+      status: 'running',
+      expectStatus: 'waiting'
+    }) as DownloadTask
+    expect(stillPaused.status).toBe('paused')
+    store.call('downloadCreateTask', {
+      id: waitingId,
+      accountId,
+      platform: 'douyin',
+      source: 'likes',
+      items: [{ platform: 'douyin', workId: '402' }],
+      now: now + 10
+    })
+    const picked = store.call('downloadNextTask') as DownloadTask | null
+    expect(picked?.id).toBe(waitingId)
+    expect((store.call('downloadNextTask') as DownloadTask | null)?.id ?? null).toBe(waitingId)
+    store.call('downloadUpdateTask', { taskId: waitingId, status: 'paused' })
+    expect(store.call('downloadNextTask')).toBeNull()
+  })
+})

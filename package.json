@@ -1,0 +1,39 @@
+{
+  "name": "collecthub-desktop",
+  "version": "1.0.0",
+  "description": "CollectHub — 跨平台喜欢 / 收藏整理与最高画质下载工具",
+  "author": "CollectHub contributors",
+  "license": "MIT",
+  "main": "out/main/index.cjs",
+  "packageManager": "pnpm@11.22.0",
+  "scripts": {
+    "postinstall": "node scripts/ensure-electron.mjs",
+    "ensure:electron": "node scripts/ensure-electron.mjs",
+    "dev": "node scripts/ensure-electron.mjs && electron-vite dev",
+    "start": "node scripts/ensure-electron.mjs && electron-vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "pnpm typecheck && electron-vite build",
+    "package:win": "pnpm build && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "json-bigint": "1.0.0",
+    "lucide-react": "1.61.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/json-bigint": "1.0.4",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "electron": "38.8.6",
+    "electron-builder": "26.15.3",
+    "electron-vite": "6.0.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.5",
+    "vitest": "5.0.5"
+  }
+}

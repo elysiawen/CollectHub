@@ -1,0 +1,302 @@
+import type { DownloadContentPreferences } from '../../../shared/preferences'
+import type { CommentPage, EngineState, MediaDetail } from '../../../shared/contracts'
+import { AppError } from '../../errors'
+import type {
+  AttentionEvent,
+  DownloadPlan,
+  FavoritesPageResult,
+  FoldersPageResult,
+  LikesPageResult,
+  PlatformAdapter,
+  PlatformIdentity
+} from '../types'
+import { PIXIV_USER_AGENT, PixivEngine } from './engine'
+import {
+  buildPixivDownloadPlan,
+  buildPixivMedia,
+  decodePixivTagFolderId,
+  encodePixivCursor,
+  parsePixivBookmarkTags,
+  parsePixivBookmarksPage,
+  parsePixivCommentReplies,
+  parsePixivCommentRoots,
+  parsePixivCursor,
+  parsePixivIdentity,
+  parsePixivIllust
+} from './parse'
+
+export interface PixivAdapterDeps {
+  remoteIdOf?: (accountId: string) => Promise<string | null>
+}
+
+const FATAL_CODES = new Set([
+  'CANCELLED',
+  'AUTH_REQUIRED',
+  'VERIFICATION_REQUIRED',
+  'UPSTREAM_RISK_CONTROL'
+])
+
+export class PixivAdapter implements PlatformAdapter {
+  readonly id = 'pixiv'
+  readonly label = 'Pixiv'
+  readonly mediaReferer = 'https://www.pixiv.net/'
+
+  constructor(
+    readonly engine: PixivEngine,
+    private readonly deps: PixivAdapterDeps = {}
+  ) {}
+
+  engineState(accountId?: string | null): EngineState {
+    return this.engine.snapshot(accountId)
+  }
+
+  ensure(accountId: string): Promise<void> {
+    return this.engine.ensure(accountId)
+  }
+
+  show(accountId: string): Promise<void> {
+    return this.engine.show(accountId)
+  }
+
+  hide(accountId: string): Promise<void> {
+    return this.engine.hide(accountId)
+  }
+
+  release(accountId?: string): void {
+    this.engine.release(accountId)
+  }
+
+  cancel(accountId?: string): void {
+    this.engine.cancel(accountId)
+  }
+
+  setInteraction(accountId: string, kind: 'login' | 'verification' | null): void {
+    this.engine.setInteraction(accountId, kind)
+  }
+
+  setAttentionHandler(handler: ((event: AttentionEvent) => void) | null): void {
+    this.engine.setAttentionHandler(handler)
+  }
+
+  pageState(accountId: string): Promise<{ ready: boolean; captcha: boolean }> {
+    return this.engine.pageState(accountId)
+  }
+
+  clearStorage(accountId: string): Promise<void> {
+    return this.engine.clearStorage(accountId)
+  }
+
+  async fetchIdentity(accountId: string): Promise<PlatformIdentity> {
+    return parsePixivIdentity(await this.engine.readIdentity(accountId))
+  }
+
+  private async resolveRemoteId(accountId: string): Promise<string> {
+    let remoteId: string | null = null
+    try {
+      remoteId = this.deps.remoteIdOf ? await this.deps.remoteIdOf(accountId) : null
+    } catch {
+      remoteId = null
+    }
+    if (!remoteId)
+      throw new AppError('AUTH_REQUIRED', 'Pixiv 账号尚未完成登录，请先登录后再试。')
+    return remoteId
+  }
+
+  private async json(accountId: string, path: string): Promise<unknown> {
+    const result = await this.engine.fetchAjax(accountId, path)
+    if (result.json === null)
+      throw new AppError('INVALID_RESPONSE', 'Pixiv 接口没有返回有效数据。')
+    return result.json
+  }
+
+  private async fetchBookmarks(
+    accountId: string,
+    remoteId: string,
+    tag: string,
+    cursor: string
+  ): Promise<FavoritesPageResult> {
+    const state = parsePixivCursor(cursor)
+    const limit = 30
+    const fetchStream = async (
+      rest: 'show' | 'hide',
+      offset: number,
+      knownTotal: number | null
+    ): Promise<ReturnType<typeof parsePixivBookmarksPage>> => {
+      if (knownTotal !== null && offset >= knownTotal)
+        return { items: [], total: knownTotal, received: 0 }
+      const params = new URLSearchParams()
+      params.set('tag', tag)
+      params.set('offset', String(offset))
+      params.set('limit', String(limit))
+      params.set('rest', rest)
+      params.set('lang', 'zh')
+      const json = await this.json(
+        accountId,
+        `/ajax/user/${encodeURIComponent(remoteId)}/illusts/bookmarks?${params.toString()}`
+      )
+      return parsePixivBookmarksPage(json, this.id)
+    }
+    const [show, hide] = await Promise.all([
+      fetchStream('show', state.showOffset, state.showTotal),
+      fetchStream('hide', state.hideOffset, state.hideTotal)
+    ])
+    const advance = (offset: number, received: number, total: number): number => {
+      if (offset >= total) return total
+      if (!received) return total
+      return Math.min(total, offset + received)
+    }
+    const nextShow = advance(state.showOffset, show.received, show.total)
+    const nextHide = advance(state.hideOffset, hide.received, hide.total)
+    const hasMore = nextShow < show.total || nextHide < hide.total
+    const items = []
+    const seen = new Set<string>()
+    for (const work of [...show.items, ...hide.items]) {
+      if (seen.has(work.id)) continue
+      seen.add(work.id)
+      items.push(work)
+    }
+    return {
+      items,
+      cursor: hasMore
+        ? encodePixivCursor({
+            showOffset: nextShow,
+            hideOffset: nextHide,
+            showTotal: show.total,
+            hideTotal: hide.total
+          })
+        : '0',
+      hasMore
+    }
+  }
+
+  async fetchLikesPage(
+    _accountId: string,
+    _remoteId: string,
+    _cursor: string
+  ): Promise<LikesPageResult> {
+    return { items: [], cursor: '0', hasMore: false }
+  }
+
+  async fetchFavoritesPage(accountId: string, cursor: string): Promise<FavoritesPageResult> {
+    const remoteId = await this.resolveRemoteId(accountId)
+    return this.fetchBookmarks(accountId, remoteId, '', cursor)
+  }
+
+  async fetchFoldersPage(accountId: string, _cursor: string): Promise<FoldersPageResult> {
+    const remoteId = await this.resolveRemoteId(accountId)
+    const json = await this.json(
+      accountId,
+      `/ajax/user/${encodeURIComponent(remoteId)}/illusts/bookmark/tags?lang=zh`
+    )
+    return {
+      folders: parsePixivBookmarkTags(json),
+      cursor: '0',
+      hasMore: false
+    }
+  }
+
+  async fetchFolderItemsPage(
+    accountId: string,
+    folderId: string,
+    cursor: string
+  ): Promise<FavoritesPageResult> {
+    const tag = decodePixivTagFolderId(folderId)
+    if (tag === null) return { items: [], cursor: '0', hasMore: false }
+    const remoteId = await this.resolveRemoteId(accountId)
+    return this.fetchBookmarks(accountId, remoteId, tag, cursor)
+  }
+
+  private async loadIllust(accountId: string, workId: string) {
+    if (!/^\d{1,20}$/.test(workId))
+      throw new AppError('WORK_UNAVAILABLE', 'Pixiv 作品标识无效，可能作品已不可访问。')
+    const detailJson = await this.json(
+      accountId,
+      `/ajax/illust/${encodeURIComponent(workId)}?full=1&lang=zh`
+    )
+    const root = detailJson as Record<string, any>
+    const type = Number(root?.body?.illustType)
+    let pagesJson: unknown = null
+    let ugoiraJson: unknown = null
+    if (type === 2) {
+      try {
+        ugoiraJson = await this.json(
+          accountId,
+          `/ajax/illust/${encodeURIComponent(workId)}/ugoira_meta?lang=zh`
+        )
+      } catch (error) {
+        if (error instanceof AppError && FATAL_CODES.has(error.code)) throw error
+      }
+    } else {
+      try {
+        pagesJson = await this.json(
+          accountId,
+          `/ajax/illust/${encodeURIComponent(workId)}/pages?lang=zh`
+        )
+      } catch (error) {
+        if (error instanceof AppError && FATAL_CODES.has(error.code)) throw error
+      }
+    }
+    return parsePixivIllust(detailJson, pagesJson, ugoiraJson, workId)
+  }
+
+  async fetchMedia(accountId: string, workId: string): Promise<MediaDetail> {
+    const illust = await this.loadIllust(accountId, workId)
+    return buildPixivMedia(illust, this.id)
+  }
+
+  async fetchComments(
+    accountId: string,
+    workId: string,
+    options: { commentId?: string; cursor: string }
+  ): Promise<CommentPage> {
+    if (options.commentId) {
+      const page = options.cursor === '0' ? 0 : Number(options.cursor)
+      if (!Number.isInteger(page) || page < 0 || page > 100_000)
+        throw new AppError('INVALID_RESPONSE', 'Pixiv 评论分页游标无效。')
+      const json = await this.json(
+        accountId,
+        `/ajax/illusts/comments/replies?comment_id=${encodeURIComponent(options.commentId)}&page=${page}&lang=zh`
+      )
+      return parsePixivCommentReplies(json, page)
+    }
+    const offset = options.cursor === '0' ? 0 : Number(options.cursor)
+    if (!Number.isInteger(offset) || offset < 0 || offset > 2_000_000)
+      throw new AppError('INVALID_RESPONSE', 'Pixiv 评论分页游标无效。')
+    const json = await this.json(
+      accountId,
+      `/ajax/illusts/comments/roots?illust_id=${encodeURIComponent(workId)}&limit=20&offset=${offset}&lang=zh`
+    )
+    return parsePixivCommentRoots(json, workId, offset)
+  }
+
+  async buildDownloadPlan(
+    accountId: string,
+    workId: string,
+    prefs: DownloadContentPreferences
+  ): Promise<DownloadPlan> {
+    const illust = await this.loadIllust(accountId, workId)
+    return buildPixivDownloadPlan(illust, workId, prefs, this.id)
+  }
+
+  async mediaHeaders(accountId: string, _url: string): Promise<Record<string, string>> {
+    const partition = this.engine.sessionFor(accountId)
+    const cookieNames = new Map<string, string>()
+    for (const url of ['https://www.pixiv.net/', 'https://i.pximg.net/']) {
+      try {
+        const cookies = await partition.cookies.get({ url })
+        for (const item of cookies) {
+          if (item.value && !cookieNames.has(item.name)) cookieNames.set(item.name, item.value)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const cookie = [...cookieNames.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+    return {
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      Referer: this.mediaReferer,
+      'User-Agent': PIXIV_USER_AGENT,
+      ...(cookie ? { Cookie: cookie } : {})
+    }
+  }
+}

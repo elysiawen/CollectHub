@@ -1,0 +1,322 @@
+import { describe, expect, it } from 'vitest'
+import type { DownloadContentPreferences } from '../../src/shared/preferences'
+import { AppError } from '../../src/main/errors'
+import {
+  buildPixivDownloadPlan,
+  buildPixivMedia,
+  decodePixivTagFolderId,
+  encodePixivCursor,
+  encodePixivTagFolderId,
+  normalizePixivUrl,
+  parsePixivBookmarkTags,
+  parsePixivBookmarksPage,
+  parsePixivCommentReplies,
+  parsePixivCommentRoots,
+  parsePixivCursor,
+  parsePixivDate,
+  parsePixivIdentity,
+  parsePixivIllust
+} from '../../src/main/platforms/pixiv/parse'
+
+const prefs: DownloadContentPreferences = {
+  video: true,
+  images: true,
+  liveVideos: true,
+  music: true,
+  cover: true
+}
+
+const detailEnvelope = {
+  error: false,
+  message: '',
+  body: {
+    illustId: '123456',
+    illustTitle: '测试插画',
+    description: '<p>简介</p>',
+    illustType: 0,
+    createDate: '2024-05-01T12:00:00+09:00',
+    userId: '30612000',
+    userName: '測試画师',
+    width: 1200,
+    height: 1600,
+    pageCount: 2,
+    bookmarkCount: 42,
+    likeCount: 7,
+    commentCount: 3,
+    isBookmarked: true,
+    urls: {
+      original: 'http://i.pximg.net/img-original/img/2024/05/01/12/00/00/123456_p0.png',
+      regular: 'https://i.pximg.net/img-master/img/2024/05/01/12/00/00/123456_p0_master1200.jpg'
+    },
+    tags: {
+      tags: [{ tag: '原创' }, { tag: '测试' }]
+    }
+  }
+}
+
+const pagesEnvelope = {
+  error: false,
+  message: '',
+  body: [
+    {
+      width: 1200,
+      height: 1600,
+      urls: {
+        original: 'https://i.pximg.net/img-original/img/2024/05/01/12/00/00/123456_p0.png'
+      }
+    },
+    {
+      width: 1200,
+      height: 1600,
+      urls: {
+        original: 'https://i.pximg.net/img-original/img/2024/05/01/12/00/00/123456_p1.png'
+      }
+    }
+  ]
+}
+
+describe('pixiv parse', () => {
+  it('normalizes pixiv URLs and dates', () => {
+    expect(normalizePixivUrl('http://i.pximg.net/img/a.png')).toBe(
+      'https://i.pximg.net/img/a.png'
+    )
+    expect(normalizePixivUrl('https://evil.example.com/a.png')).toBeNull()
+    expect(parsePixivDate('2024-05-01T12:00:00+09:00')).toBe(1714532400)
+    expect(parsePixivDate('2024-05-01 12:00')).toBe(1714532400)
+    expect(parsePixivDate('bad')).toBe(0)
+  })
+
+  it('parses bookmark list works and totals', () => {
+    const page = parsePixivBookmarksPage({
+      error: false,
+      message: '',
+      body: {
+        total: 100,
+        works: [
+          {
+            id: '123456',
+            title: '作品一',
+            illustType: 0,
+            createDate: '2024-05-01T12:00:00+09:00',
+            userId: '30612000',
+            userName: '画师',
+            url: 'https://i.pximg.net/c/540x540/img-master/123456_p0.jpg',
+            pageCount: 2
+          },
+          {
+            id: 'bad-id',
+            title: '坏数据'
+          }
+        ]
+      }
+    })
+    expect(page.total).toBe(100)
+    expect(page.received).toBe(2)
+    expect(page.items).toHaveLength(1)
+    expect(page.items[0]).toMatchObject({
+      platform: 'pixiv',
+      id: '123456',
+      title: '作品一',
+      author: '画师',
+      authorId: '30612000',
+      authorSecUid: '30612000',
+      mediaType: 'gallery',
+      publishedAt: 1714532400
+    })
+  })
+
+  it('encodes and decodes bookmark cursors and tag folder ids', () => {
+    const encoded = encodePixivCursor({
+      showOffset: 30,
+      hideOffset: 60,
+      showTotal: 80,
+      hideTotal: 90
+    })
+    expect(parsePixivCursor('0')).toEqual({
+      showOffset: 0,
+      hideOffset: 0,
+      showTotal: null,
+      hideTotal: null
+    })
+    expect(parsePixivCursor(encoded)).toEqual({
+      showOffset: 30,
+      hideOffset: 60,
+      showTotal: 80,
+      hideTotal: 90
+    })
+    expect(() => parsePixivCursor('bad')).toThrow(AppError)
+
+    const id = encodePixivTagFolderId('原创 插画')
+    expect(id).toMatch(/^tag_[A-Za-z0-9_-]+$/)
+    expect(decodePixivTagFolderId(id)).toBe('原创 插画')
+    expect(decodePixivTagFolderId('123')).toBeNull()
+  })
+
+  it('parses bookmark tags into folders merging public and private counts', () => {
+    const folders = parsePixivBookmarkTags({
+      error: false,
+      message: '',
+      body: {
+        public: [
+          { tag: '原创', cnt: 3 },
+          { tag: '', cnt: 1 }
+        ],
+        private: [{ tag: '原创', cnt: 2 }]
+      }
+    })
+    expect(folders).toHaveLength(1)
+    expect(folders[0]).toMatchObject({ title: '原创', remoteCount: 5, coverUrl: null })
+  })
+
+  it('parses illustration details and builds media and download plan', () => {
+    const illust = parsePixivIllust(detailEnvelope, pagesEnvelope, null, '123456')
+    expect(illust.title).toBe('测试插画')
+    expect(illust.tags).toEqual(['原创', '测试'])
+    expect(illust.stats).toEqual({
+      likeCount: 7,
+      commentCount: 3,
+      collectCount: 42,
+      shareCount: 0
+    })
+    expect(illust.bookmarked).toBe(true)
+    expect(illust.pages).toHaveLength(2)
+    expect(illust.pages[0]?.url).toBe(
+      'https://i.pximg.net/img-original/img/2024/05/01/12/00/00/123456_p0.png'
+    )
+    expect(illust.coverUrl).toBe(
+      'https://i.pximg.net/img-master/img/2024/05/01/12/00/00/123456_p0_master1200.jpg'
+    )
+
+    const media = buildPixivMedia(illust)
+    expect(media.videos).toEqual([])
+    expect(media.images).toHaveLength(2)
+    expect(media.stats?.collectCount).toBe(42)
+
+    const plan = buildPixivDownloadPlan(illust, '123456', prefs)
+    expect(plan.platform).toBe('pixiv')
+    expect(plan.meta.dirPath).toBe('pixiv/30612000/123456')
+    expect(plan.files.map((file) => `${file.kind}:${file.baseName}.${file.defaultExt}`)).toEqual([
+      'image:image_01.png',
+      'image:image_02.png'
+    ])
+    expect(plan.files[0]?.url).toContain('/img-original/')
+  })
+
+  it('does not download a separate cover for gallery works', () => {
+    const illust = parsePixivIllust(detailEnvelope, pagesEnvelope, null, '123456')
+    expect(() =>
+      buildPixivDownloadPlan(illust, '123456', {
+        ...prefs,
+        images: false,
+        cover: true
+      })
+    ).toThrow('没有可下载的文件')
+    expect(() =>
+      buildPixivDownloadPlan(illust, '123456', { ...prefs, images: false, cover: false })
+    ).toThrow('没有可下载的文件')
+  })
+
+  it('builds ugoira download plan with original zip', () => {
+    const illust = parsePixivIllust(
+      {
+        error: false,
+        message: '',
+        body: {
+          ...detailEnvelope.body,
+          illustId: '654321',
+          illustType: 2,
+          pageCount: 1,
+          urls: {
+            original: 'https://i.pximg.net/img-zip-ugoira/img/654321_ugoira0.png',
+            regular: 'https://i.pximg.net/img-master/img/654321_p0_master1200.jpg'
+          }
+        }
+      },
+      null,
+      {
+        error: false,
+        message: '',
+        body: {
+          src: 'https://i.pximg.net/img-zip-ugoira/img/654321_ugoira1920x1080.zip',
+          originalSrc: 'https://i.pximg.net/img-zip-ugoira/img/654321_ugoira1920x1080.zip',
+          mime_type: 'image/gif',
+          frames: [{ file: '000000.jpg', delay: 100 }]
+        }
+      },
+      '654321'
+    )
+    expect(illust.ugoira?.frames).toBe(1)
+    expect(illust.pages).toEqual([])
+    const plan = buildPixivDownloadPlan(illust, '654321', prefs)
+    expect(plan.files.some((file) => file.kind === 'archive' && file.defaultExt === 'zip')).toBe(
+      true
+    )
+    expect(plan.files.find((file) => file.kind === 'archive')?.url).toContain('_ugoira1920x1080.zip')
+  })
+
+  it('parses identity and maps auth failures', () => {
+    expect(
+      parsePixivIdentity({
+        loggedIn: true,
+        userId: '12345',
+        nickname: '测试',
+        avatar: 'https://i.pximg.net/user-profile/test.jpg'
+      })
+    ).toEqual({
+      remoteId: '12345',
+      nickname: '测试',
+      avatarUrl: 'https://i.pximg.net/user-profile/test.jpg'
+    })
+    expect(() => parsePixivIdentity({ loggedIn: false })).toThrow(AppError)
+  })
+
+  it('parses root comments and replies', () => {
+    const root = parsePixivCommentRoots(
+      {
+        error: false,
+        message: '',
+        body: {
+          comments: [
+            {
+              id: '241121846',
+              comment: '很好看',
+              userId: '26891935',
+              userName: 'まゆ',
+              img: 'https://i.pximg.net/user-profile/a.png',
+              commentDate: '2024-05-01 12:00',
+              hasReplies: true
+            }
+          ],
+          hasNext: true
+        }
+      },
+      '123456',
+      0,
+      20
+    )
+    expect(root.items).toHaveLength(1)
+    expect(root.items[0]).toMatchObject({
+      id: '241121846',
+      text: '很好看',
+      author: 'まゆ',
+      likes: 0,
+      replies: 1
+    })
+    expect(root.items[0]?.publishedAt).toBe(1714532400)
+    expect(root.nextCursor).toBe('20')
+
+    const replies = parsePixivCommentReplies(
+      {
+        error: false,
+        message: '',
+        body: {
+          comments: [{ id: '2', comment: '回复', userName: 'A', commentDate: '2024-05-01 12:01' }],
+          hasNext: false
+        }
+      },
+      0
+    )
+    expect(replies.items).toHaveLength(1)
+    expect(replies.nextCursor).toBeNull()
+  })
+})

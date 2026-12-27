@@ -1,0 +1,7 @@
+export const CHANNEL = 'collecthub:command'
+export const CHANGED = 'collecthub:changed'
+export const CLOSE_WINDOW = 'collecthub:close-window'
+export const WINDOW_CONTROL = 'collecthub:window-control'
+export const WINDOW_STATE = 'collecthub:window-state'
+export const BEFORE_QUIT = 'collecthub:before-quit'
+export const QUIT_READY = 'collecthub:quit-ready'

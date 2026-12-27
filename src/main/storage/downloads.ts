@@ -1,0 +1,875 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type {
+  DownloadFileInfo,
+  DownloadFolder,
+  DownloadItemDetail,
+  DownloadItemInfo,
+  DownloadPage,
+  DownloadTask,
+  DownloadTaskItem,
+  Query
+} from '../../shared/contracts'
+import { MAX_LIBRARY_YEAR, MIN_LIBRARY_YEAR } from '../../shared/contracts'
+import type { DownloadFileSpec, DownloadItemMetaInput } from './protocol'
+import { AppError } from '../errors'
+
+type Row = Record<string, any>
+
+const publicationYear = "CAST(strftime('%Y',datetime(publishedAt,'unixepoch','localtime')) AS INTEGER)"
+const publicationMonth = "CAST(strftime('%m',datetime(publishedAt,'unixepoch','localtime')) AS INTEGER)"
+const validYear = `${publicationYear} BETWEEN ${MIN_LIBRARY_YEAR} AND ${MAX_LIBRARY_YEAR}`
+
+const fileOrder = `CASE kind WHEN 'video' THEN 0 WHEN 'image' THEN 1 WHEN 'live' THEN 2 WHEN 'music' THEN 3 WHEN 'cover' THEN 4 ELSE 5 END`
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (match) => '\\' + match)
+}
+
+function mapTask(row: Row): DownloadTask {
+  return {
+    id: String(row.id),
+    accountId: String(row.accountId),
+    platform: String(row.platform),
+    source: row.source == null ? null : String(row.source),
+    status: row.status,
+    total: Number(row.total),
+    pending: Number(row.pending),
+    inflight: Number(row.inflight),
+    success: Number(row.success),
+    skipped: Number(row.skipped),
+    failed: Number(row.failed),
+    errorReason: row.errorReason == null ? null : String(row.errorReason),
+    createdAt: Number(row.createdAt),
+    updatedAt: Number(row.updatedAt),
+    finishedAt: row.finishedAt == null ? null : Number(row.finishedAt)
+  }
+}
+
+function mapTaskItem(row: Row): DownloadTaskItem {
+  return {
+    taskId: String(row.taskId),
+    platform: String(row.platform),
+    workId: String(row.workId),
+    title: String(row.title ?? ''),
+    coverUrl: row.coverUrl == null ? null : String(row.coverUrl),
+    position: Number(row.position),
+    status: row.status,
+    reason: row.reason == null ? null : String(row.reason),
+    errorCode: row.errorCode == null ? null : String(row.errorCode),
+    updatedAt: Number(row.updatedAt)
+  }
+}
+
+function mapFile(row: Row): DownloadFileInfo {
+  const completed = row.status === 'completed'
+  return {
+    id: Number(row.id),
+    platform: String(row.platform),
+    workId: String(row.workId),
+    kind: row.kind,
+    indexNo: Number(row.indexNo),
+    fileName: String(row.fileName),
+    filePath: String(row.filePath),
+    mimeType: row.mimeType == null ? null : String(row.mimeType),
+    sizeBytes: row.sizeBytes == null ? null : Number(row.sizeBytes),
+    downloadedBytes: Number(row.downloadedBytes ?? 0),
+    width: row.width == null ? null : Number(row.width),
+    height: row.height == null ? null : Number(row.height),
+    status: row.status,
+    error: row.error == null ? null : String(row.error),
+    url: completed ? `collecthub://local/${row.id}` : null
+  }
+}
+
+function mapItem(row: Row): DownloadItemInfo {
+  return {
+    platform: String(row.platform),
+    workId: String(row.workId),
+    title: String(row.title ?? ''),
+    author: String(row.author ?? ''),
+    authorId: String(row.authorId ?? ''),
+    authorSecUid: row.authorSecUid == null ? null : String(row.authorSecUid),
+    publishedAt: Number(row.publishedAt ?? 0),
+    coverUrl: row.coverUrl == null ? null : String(row.coverUrl),
+    mediaType: row.mediaType === 'gallery' ? 'gallery' : 'video',
+    isLive: !!row.isLive,
+    durationMs: row.durationMs == null ? null : Number(row.durationMs),
+    likeCount: row.likeCount == null ? null : Number(row.likeCount),
+    commentCount: row.commentCount == null ? null : Number(row.commentCount),
+    collectCount: row.collectCount == null ? null : Number(row.collectCount),
+    shareCount: row.shareCount == null ? null : Number(row.shareCount),
+    sourceUrl: row.sourceUrl == null ? null : String(row.sourceUrl),
+    sourceAccountId: row.sourceAccountId == null ? null : String(row.sourceAccountId),
+    sourceType: row.sourceType == null ? null : String(row.sourceType),
+    status: row.status,
+    dirPath: row.dirPath == null ? null : String(row.dirPath),
+    totalFiles: Number(row.totalFiles ?? 0),
+    completedFiles: Number(row.completedFiles ?? 0),
+    totalBytes: Number(row.totalBytes ?? 0),
+    downloadedBytes: Number(row.downloadedBytes ?? 0),
+    videoWidth: row.videoWidth == null ? null : Number(row.videoWidth),
+    videoHeight: row.videoHeight == null ? null : Number(row.videoHeight),
+    videoFps: row.videoFps == null ? null : Number(row.videoFps),
+    videoBitrate: row.videoBitrate == null ? null : Number(row.videoBitrate),
+    videoCodec: row.videoCodec == null ? null : String(row.videoCodec),
+    qualityLabel: row.qualityLabel == null ? null : String(row.qualityLabel),
+    errorReason: row.errorReason == null ? null : String(row.errorReason),
+    createdAt: Number(row.createdAt),
+    updatedAt: Number(row.updatedAt),
+    completedAt: row.completedAt == null ? null : Number(row.completedAt)
+  }
+}
+
+export class DownloadStore {
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly transaction: <T>(action: () => T) => T
+  ) {}
+
+  private task(taskId: string): DownloadTask {
+    const row = this.db.prepare('SELECT * FROM download_tasks WHERE id=?').get(taskId)
+    if (!row) throw new AppError('TASK_NOT_FOUND', '下载任务不存在或已清除。')
+    return mapTask(row as Row)
+  }
+
+  createTask(input: {
+    id: string
+    accountId: string
+    platform: string
+    source: string | null
+    items: { platform: string; workId: string }[]
+    now: number
+  }): DownloadTask {
+    return this.transaction(() => {
+      const seen = new Set<string>()
+      const items: { platform: string; workId: string }[] = []
+      for (const item of input.items) {
+        const key = `${item.platform}:${item.workId}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push(item)
+      }
+      if (!items.length) throw new AppError('INVALID_INPUT', '请选择要下载的作品。')
+      this.db
+        .prepare(
+          `INSERT INTO download_tasks(id, accountId, platform, source, status, total, pending, inflight, success, skipped, failed, errorReason, createdAt, updatedAt, finishedAt)
+           VALUES(?,?,?,?,'waiting',?,?,0,0,0,0,NULL,?,?,NULL)`
+        )
+        .run(input.id, input.accountId, input.platform, input.source, items.length, items.length, input.now, input.now)
+      const findWork = this.db.prepare('SELECT title, coverUrl FROM works WHERE platform=? AND id=?')
+      const insertItem = this.db.prepare(
+        `INSERT INTO download_task_items(taskId, platform, workId, title, coverUrl, position, status, reason, errorCode, updatedAt)
+         VALUES(?,?,?,?,?,?,'pending',NULL,NULL,?)`
+      )
+      items.forEach((item, index) => {
+        const work = findWork.get(item.platform, item.workId) as Row | undefined
+        insertItem.run(
+          input.id,
+          item.platform,
+          item.workId,
+          String(work?.title ?? ''),
+          work?.coverUrl == null ? null : String(work.coverUrl),
+          index + 1,
+          input.now
+        )
+      })
+      return this.task(input.id)
+    })
+  }
+
+  tasks(): DownloadTask[] {
+    return (this.db.prepare('SELECT * FROM download_tasks ORDER BY createdAt DESC, rowid DESC').all() as Row[]).map(mapTask)
+  }
+
+  getTask(taskId: string): DownloadTask | null {
+    const row = this.db.prepare('SELECT * FROM download_tasks WHERE id=?').get(taskId) as Row | undefined
+    return row ? mapTask(row) : null
+  }
+
+  taskItems(taskId: string): DownloadTaskItem[] {
+    return (
+      this.db.prepare('SELECT * FROM download_task_items WHERE taskId=? ORDER BY position').all(taskId) as Row[]
+    ).map(mapTaskItem)
+  }
+
+  nextTask(): DownloadTask | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM download_tasks WHERE status IN ('waiting','running') AND (pending+inflight)>0
+         ORDER BY createdAt ASC, rowid ASC LIMIT 1`
+      )
+      .get() as Row | undefined
+    return row ? mapTask(row) : null
+  }
+
+  updateTask(input: {
+    taskId: string
+    status?: DownloadTask['status']
+    errorReason?: string | null
+    finishedAt?: number | null
+    expectStatus?: DownloadTask['status']
+  }): DownloadTask {
+    const task = this.task(input.taskId)
+    const status = input.status ?? task.status
+    const errorReason =
+      input.errorReason === undefined ? task.errorReason : input.errorReason
+    const finishedAt = input.finishedAt === undefined ? task.finishedAt : input.finishedAt
+    if (input.expectStatus) {
+      this.db
+        .prepare(
+          `UPDATE download_tasks SET status=?, errorReason=?, finishedAt=?, updatedAt=? WHERE id=? AND status=?`
+        )
+        .run(status, errorReason, finishedAt, Date.now(), input.taskId, input.expectStatus)
+    } else {
+      this.db
+        .prepare(
+          `UPDATE download_tasks SET status=?, errorReason=?, finishedAt=?, updatedAt=? WHERE id=?`
+        )
+        .run(status, errorReason, finishedAt, Date.now(), input.taskId)
+    }
+    return this.task(input.taskId)
+  }
+
+  taskItemStatus(input: {
+    taskId: string
+    platform: string
+    workId: string
+    status: DownloadTaskItem['status']
+    reason?: string | null
+    errorCode?: string | null
+  }): DownloadTaskItem {
+    this.db
+      .prepare(
+        `UPDATE download_task_items SET status=?, reason=?, errorCode=?, updatedAt=? WHERE taskId=? AND platform=? AND workId=?`
+      )
+      .run(
+        input.status,
+        input.reason ?? null,
+        input.errorCode ?? null,
+        Date.now(),
+        input.taskId,
+        input.platform,
+        input.workId
+      )
+    const row = this.db
+      .prepare('SELECT * FROM download_task_items WHERE taskId=? AND platform=? AND workId=?')
+      .get(input.taskId, input.platform, input.workId) as Row | undefined
+    if (!row) throw new AppError('TASK_NOT_FOUND', '下载条目不存在。')
+    return mapTaskItem(row)
+  }
+
+  recalcTask(taskId: string, now: number): DownloadTask {
+    return this.transaction(() => {
+      const task = this.task(taskId)
+      const counts = this.db
+        .prepare(
+          `SELECT count(*) AS total,
+            COALESCE(sum(status='pending'),0) AS pending,
+            COALESCE(sum(status='inflight'),0) AS inflight,
+            COALESCE(sum(status='completed'),0) AS success,
+            COALESCE(sum(status='skipped'),0) AS skipped,
+            COALESCE(sum(status='failed'),0) AS failed,
+            COALESCE(sum(status='stopped'),0) AS stopped
+           FROM download_task_items WHERE taskId=?`
+        )
+        .get(taskId) as Row
+      const pending = Number(counts.pending)
+      const inflight = Number(counts.inflight)
+      const success = Number(counts.success)
+      const skipped = Number(counts.skipped)
+      const failed = Number(counts.failed)
+      let status = task.status
+      let finishedAt = task.finishedAt
+      let errorReason = task.errorReason
+      if (status === 'running' && pending + inflight === 0) {
+        if (failed > 0) {
+          status = success + skipped > 0 ? 'partial' : 'failed'
+          errorReason = `${failed} 个作品下载失败，可重试失败项。`
+        } else if (counts.stopped > 0) {
+          status = 'stopped'
+        } else {
+          status = 'completed'
+          errorReason = null
+        }
+        finishedAt = now
+      }
+      this.db
+        .prepare(
+          `UPDATE download_tasks SET status=?, total=?, pending=?, inflight=?, success=?, skipped=?, failed=?, errorReason=?, finishedAt=?, updatedAt=? WHERE id=?`
+        )
+        .run(
+          status,
+          Number(counts.total),
+          pending,
+          inflight,
+          success,
+          skipped,
+          failed,
+          errorReason,
+          finishedAt,
+          now,
+          taskId
+        )
+      return this.task(taskId)
+    })
+  }
+
+  clearTasks(): null {
+    this.db
+      .prepare(`DELETE FROM download_tasks WHERE status IN ('completed','partial','failed','stopped')`)
+      .run()
+    return null
+  }
+
+  saveItemMeta(
+    platform: string,
+    workId: string,
+    sourceAccountId: string,
+    meta: DownloadItemMetaInput,
+    now: number
+  ): null {
+    return this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO download_items(
+            platform, workId, title, author, authorId, authorSecUid, publishedAt, coverUrl, mediaType, isLive, durationMs,
+            likeCount, commentCount, collectCount, shareCount, sourceUrl, sourceAccountId, sourceType, status,
+            dirPath, videoWidth, videoHeight, videoFps, videoBitrate, videoCodec, qualityLabel, errorReason, createdAt, updatedAt, completedAt)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'downloading',?,?,?,?,?,?,?,NULL,?,?,NULL)
+           ON CONFLICT(platform, workId) DO UPDATE SET
+            title=excluded.title, author=excluded.author, authorId=excluded.authorId,
+            authorSecUid=COALESCE(excluded.authorSecUid, download_items.authorSecUid), publishedAt=excluded.publishedAt,
+            coverUrl=excluded.coverUrl, mediaType=excluded.mediaType, isLive=excluded.isLive, durationMs=excluded.durationMs,
+            likeCount=excluded.likeCount, commentCount=excluded.commentCount, collectCount=excluded.collectCount, shareCount=excluded.shareCount,
+            sourceUrl=excluded.sourceUrl, sourceAccountId=excluded.sourceAccountId, sourceType=excluded.sourceType,
+            status='downloading', dirPath=excluded.dirPath,
+            videoWidth=excluded.videoWidth, videoHeight=excluded.videoHeight, videoFps=excluded.videoFps,
+            videoBitrate=excluded.videoBitrate, videoCodec=excluded.videoCodec, qualityLabel=excluded.qualityLabel,
+            errorReason=NULL, updatedAt=excluded.updatedAt`
+        )
+        .run(
+          platform,
+          workId,
+          meta.title,
+          meta.author,
+          meta.authorId,
+          meta.authorSecUid,
+          meta.publishedAt,
+          meta.coverUrl,
+          meta.mediaType,
+          meta.isLive ? 1 : 0,
+          meta.durationMs,
+          meta.likeCount,
+          meta.commentCount,
+          meta.collectCount,
+          meta.shareCount,
+          meta.sourceUrl,
+          sourceAccountId,
+          meta.sourceType,
+          meta.dirPath,
+          meta.videoWidth,
+          meta.videoHeight,
+          meta.videoFps,
+          meta.videoBitrate,
+          meta.videoCodec,
+          meta.qualityLabel,
+          now,
+          now
+        )
+      this.db.prepare('DELETE FROM download_tags WHERE platform=? AND workId=?').run(platform, workId)
+      const insertTag = this.db.prepare('INSERT OR IGNORE INTO download_tags(platform, workId, tag) VALUES(?,?,?)')
+      for (const tag of meta.tags.slice(0, 100)) insertTag.run(platform, workId, tag.slice(0, 100))
+      this.db
+        .prepare(
+          `UPDATE works SET title=?, author=?, authorId=?, authorSecUid=COALESCE(?, authorSecUid), coverUrl=COALESCE(?, coverUrl), durationMs=COALESCE(?, durationMs),
+            likeCount=COALESCE(?, likeCount), commentCount=COALESCE(?, commentCount), collectCount=COALESCE(?, collectCount), shareCount=COALESCE(?, shareCount)
+           WHERE platform=? AND id=?`
+        )
+        .run(
+          meta.title,
+          meta.author,
+          meta.authorId,
+          meta.authorSecUid,
+          meta.coverUrl,
+          meta.durationMs,
+          meta.likeCount,
+          meta.commentCount,
+          meta.collectCount,
+          meta.shareCount,
+          platform,
+          workId
+        )
+      return null
+    })
+  }
+
+  ensureItem(
+    platform: string,
+    workId: string,
+    sourceAccountId: string,
+    sourceType: string | null,
+    now: number
+  ): null {
+    const work = this.db.prepare('SELECT * FROM works WHERE platform=? AND id=?').get(platform, workId) as
+      | Row
+      | undefined
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO download_items(
+          platform, workId, title, author, authorId, authorSecUid, publishedAt, coverUrl, mediaType, isLive, durationMs,
+          likeCount, commentCount, collectCount, shareCount, sourceAccountId, sourceType, status, createdAt, updatedAt)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)`
+      )
+      .run(
+        platform,
+        workId,
+        String(work?.title ?? ''),
+        String(work?.author ?? ''),
+        String(work?.authorId ?? ''),
+        work?.authorSecUid == null ? null : String(work.authorSecUid),
+        Number(work?.publishedAt ?? 0),
+        work?.coverUrl == null ? null : String(work.coverUrl),
+        work?.mediaType === 'gallery' ? 'gallery' : 'video',
+        work?.isLive ? 1 : 0,
+        work?.durationMs == null ? null : Number(work.durationMs),
+        work?.likeCount == null ? null : Number(work.likeCount),
+        work?.commentCount == null ? null : Number(work.commentCount),
+        work?.collectCount == null ? null : Number(work.collectCount),
+        work?.shareCount == null ? null : Number(work.shareCount),
+        sourceAccountId,
+        sourceType,
+        now,
+        now
+      )
+    return null
+  }
+
+  resetFile(fileId: number): null {
+    this.db
+      .prepare(
+        `UPDATE download_files SET status='pending', downloadedBytes=0, completedAt=NULL, error=NULL WHERE id=?`
+      )
+      .run(fileId)
+    return null
+  }
+
+  saveFiles(platform: string, workId: string, files: DownloadFileSpec[]): DownloadFileInfo[] {
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM download_files WHERE platform=? AND workId=?')
+        .all(platform, workId) as Row[]
+      const keyOf = (kind: string, indexNo: number) => `${kind}:${indexNo}`
+      const wanted = new Set(files.map((file) => keyOf(file.kind, file.indexNo)))
+      for (const row of existing) {
+        if (!wanted.has(keyOf(String(row.kind), Number(row.indexNo))))
+          this.db.prepare('DELETE FROM download_files WHERE id=?').run(Number(row.id))
+      }
+      const byKey = new Map(existing.map((row) => [keyOf(String(row.kind), Number(row.indexNo)), row]))
+      const now = Date.now()
+      for (const file of files) {
+        const row = byKey.get(keyOf(file.kind, file.indexNo))
+        if (!row) {
+          this.db
+            .prepare(
+              `INSERT INTO download_files(platform, workId, kind, indexNo, fileName, filePath, mimeType, sizeBytes, downloadedBytes, width, height, status, error, createdAt, completedAt)
+               VALUES(?,?,?,?,?,?,?,?,0,?,?,'pending',NULL,?,NULL)`
+            )
+            .run(
+              platform,
+              workId,
+              file.kind,
+              file.indexNo,
+              file.fileName,
+              file.filePath,
+              file.mimeType,
+              file.sizeBytes,
+              file.width,
+              file.height,
+              now
+            )
+          continue
+        }
+        if (row.status === 'completed') {
+          // Completed files are the source of truth: keep their stored path and size.
+          continue
+        }
+        const samePath = String(row.filePath) === file.filePath
+        this.db
+          .prepare(
+            `UPDATE download_files SET fileName=?, filePath=?, mimeType=COALESCE(?, mimeType), sizeBytes=COALESCE(?, sizeBytes),
+              width=?, height=?, status='pending', downloadedBytes=?, error=NULL, completedAt=NULL WHERE id=?`
+          )
+          .run(
+            file.fileName,
+            file.filePath,
+            file.mimeType,
+            file.sizeBytes,
+            file.width,
+            file.height,
+            samePath ? Number(row.downloadedBytes ?? 0) : 0,
+            Number(row.id)
+          )
+      }
+      this.syncItemTotals(platform, workId, now)
+      return this.filesByItem(platform, workId)
+    })
+  }
+
+  private syncItemTotals(platform: string, workId: string, now: number): void {
+    this.db
+      .prepare(
+        `UPDATE download_items SET
+          totalFiles=(SELECT count(*) FROM download_files f WHERE f.platform=download_items.platform AND f.workId=download_items.workId),
+          completedFiles=(SELECT count(*) FROM download_files f WHERE f.platform=download_items.platform AND f.workId=download_items.workId AND f.status='completed'),
+          totalBytes=(SELECT COALESCE(sum(COALESCE(f.sizeBytes,0)),0) FROM download_files f WHERE f.platform=download_items.platform AND f.workId=download_items.workId),
+          downloadedBytes=(SELECT COALESCE(sum(CASE WHEN f.status='completed' THEN COALESCE(f.sizeBytes, f.downloadedBytes, 0) ELSE f.downloadedBytes END),0) FROM download_files f WHERE f.platform=download_items.platform AND f.workId=download_items.workId),
+          updatedAt=?
+         WHERE platform=? AND workId=?`
+      )
+      .run(now, platform, workId)
+  }
+
+  filesByItem(platform: string, workId: string): DownloadFileInfo[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM download_files WHERE platform=? AND workId=? ORDER BY ${fileOrder}, indexNo`)
+        .all(platform, workId) as Row[]
+    ).map(mapFile)
+  }
+
+  fileProgress(input: {
+    fileId: number
+    downloadedBytes: number
+    sizeBytes?: number | null
+    mimeType?: string | null
+    status?: DownloadFileInfo['status']
+    error?: string | null
+  }): null {
+    const row = this.db.prepare('SELECT platform, workId FROM download_files WHERE id=?').get(input.fileId) as
+      | Row
+      | undefined
+    this.db
+      .prepare(
+        `UPDATE download_files SET downloadedBytes=?, sizeBytes=COALESCE(?, sizeBytes), mimeType=COALESCE(?, mimeType),
+          status=COALESCE(?, status), error=COALESCE(?, error) WHERE id=?`
+      )
+      .run(
+        input.downloadedBytes,
+        input.sizeBytes ?? null,
+        input.mimeType ?? null,
+        input.status ?? null,
+        input.error ?? null,
+        input.fileId
+      )
+    if (row) this.syncItemTotals(String(row.platform), String(row.workId), Date.now())
+    return null
+  }
+
+  fileComplete(input: {
+    fileId: number
+    fileName: string
+    filePath: string
+    mimeType: string | null
+    sizeBytes: number
+    now: number
+  }): null {
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT platform, workId FROM download_files WHERE id=?').get(input.fileId) as
+        | Row
+        | undefined
+      if (!row) return null
+      this.db
+        .prepare(
+          `UPDATE download_files SET fileName=?, filePath=?, mimeType=COALESCE(?, mimeType), sizeBytes=?, downloadedBytes=?,
+            status='completed', error=NULL, completedAt=? WHERE id=?`
+        )
+        .run(
+          input.fileName,
+          input.filePath,
+          input.mimeType,
+          input.sizeBytes,
+          input.sizeBytes,
+          input.now,
+          input.fileId
+        )
+      this.syncItemTotals(String(row.platform), String(row.workId), input.now)
+      return null
+    })
+  }
+
+  fileFailed(fileId: number, error: string): null {
+    this.db.prepare(`UPDATE download_files SET status='failed', error=? WHERE id=?`).run(error.slice(0, 500), fileId)
+    return null
+  }
+
+  updateItemStatus(input: {
+    platform: string
+    workId: string
+    status: DownloadItemInfo['status']
+    errorReason?: string | null
+    now: number
+  }): null {
+    this.db
+      .prepare(
+        `UPDATE download_items SET status=?, errorReason=?, completedAt=CASE WHEN ?='completed' THEN ? ELSE completedAt END, updatedAt=? WHERE platform=? AND workId=?`
+      )
+      .run(
+        input.status,
+        input.errorReason ?? null,
+        input.status,
+        input.now,
+        input.now,
+        input.platform,
+        input.workId
+      )
+    return null
+  }
+
+  item(platform: string, workId: string): DownloadItemInfo | null {
+    const row = this.db.prepare('SELECT * FROM download_items WHERE platform=? AND workId=?').get(platform, workId) as
+      | Row
+      | undefined
+    if (!row) return null
+    const item = mapItem(row)
+    item.tags = (
+      this.db.prepare('SELECT tag FROM download_tags WHERE platform=? AND workId=? ORDER BY tag').all(platform, workId) as Row[]
+    ).map((tag) => String(tag.tag))
+    item.folderIds = (
+      this.db
+        .prepare('SELECT folderId FROM download_members WHERE platform=? AND workId=? ORDER BY folderId')
+        .all(platform, workId) as Row[]
+    ).map((folder) => Number(folder.folderId))
+    return item
+  }
+
+  itemDetail(platform: string, workId: string): DownloadItemDetail | null {
+    const item = this.item(platform, workId)
+    if (!item) return null
+    const files = this.filesByItem(platform, workId)
+    const progress = this.db
+      .prepare('SELECT seconds, slide, musicSeconds FROM playback_progress WHERE platform=? AND workId=?')
+      .get(platform, workId) as Row | undefined
+    const account = item.sourceAccountId
+      ? (this.db.prepare('SELECT name FROM accounts WHERE id=?').get(item.sourceAccountId) as Row | undefined)
+      : undefined
+    return {
+      item,
+      files,
+      progress: progress
+        ? {
+            seconds: Number(progress.seconds),
+            slide: Number(progress.slide),
+            musicSeconds: Number(progress.musicSeconds)
+          }
+        : null,
+      accountName: account ? String(account.name) : null
+    }
+  }
+
+  query(input: Query): DownloadPage {
+    const clauses: string[] = []
+    const params: (string | number)[] = []
+    if (input.folderId) {
+      clauses.push(
+        'EXISTS(SELECT 1 FROM download_members m WHERE m.platform=d.platform AND m.workId=d.workId AND m.folderId=?)'
+      )
+      params.push(input.folderId)
+    }
+    if (input.platform) {
+      clauses.push('d.platform=?')
+      params.push(input.platform)
+    }
+    if (input.accountId) {
+      clauses.push('d.sourceAccountId=?')
+      params.push(input.accountId)
+    }
+    if (input.search.trim()) {
+      clauses.push("(d.title LIKE ? ESCAPE '\\' OR d.author LIKE ? ESCAPE '\\')")
+      const like = `%${escapeLike(input.search.trim())}%`
+      params.push(like, like)
+    }
+    if (input.author) {
+      clauses.push('d.author=?')
+      params.push(input.author)
+    }
+    if (input.mediaType === 'video') clauses.push("d.mediaType='video'")
+    if (input.mediaType === 'gallery') clauses.push("d.mediaType='gallery'")
+    if (input.year === 'unknown') clauses.push(`NOT (${validYear})`)
+    else if (typeof input.year === 'number') {
+      clauses.push(`${publicationYear}=?`)
+      params.push(input.year)
+    }
+    if (input.month != null) {
+      clauses.push(`${publicationMonth}=?`)
+      params.push(input.month)
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+    const order =
+      input.sort === 'downloaded'
+        ? 'COALESCE(d.completedAt, d.updatedAt) DESC, d.workId DESC'
+        : 'd.publishedAt DESC, d.workId DESC'
+    const total = Number(
+      (this.db.prepare(`SELECT count(*) AS n FROM download_items d ${where}`).get(...params) as Row).n
+    )
+    const rows = this.db
+      .prepare(`SELECT d.* FROM download_items d ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .all(...params, input.limit, input.offset) as Row[]
+    const yearClauses: string[] = []
+    const yearParams: (string | number)[] = []
+    if (input.folderId) {
+      yearClauses.push(
+        'EXISTS(SELECT 1 FROM download_members m WHERE m.platform=d.platform AND m.workId=d.workId AND m.folderId=?)'
+      )
+      yearParams.push(input.folderId)
+    }
+    if (input.platform) {
+      yearClauses.push('d.platform=?')
+      yearParams.push(input.platform)
+    }
+    if (input.accountId) {
+      yearClauses.push('d.sourceAccountId=?')
+      yearParams.push(input.accountId)
+    }
+    if (input.search.trim()) {
+      yearClauses.push("(d.title LIKE ? ESCAPE '\\' OR d.author LIKE ? ESCAPE '\\')")
+      const like = `%${escapeLike(input.search.trim())}%`
+      yearParams.push(like, like)
+    }
+    if (input.author) {
+      yearClauses.push('d.author=?')
+      yearParams.push(input.author)
+    }
+    if (input.mediaType === 'video') yearClauses.push("d.mediaType='video'")
+    if (input.mediaType === 'gallery') yearClauses.push("d.mediaType='gallery'")
+    const yearWhere = [...yearClauses, validYear].join(' AND ')
+    const years = (
+      this.db
+        .prepare(`SELECT DISTINCT ${publicationYear} AS y FROM download_items d WHERE ${yearWhere} ORDER BY y DESC`)
+        .all(...yearParams) as Row[]
+    ).map((row) => Number(row.y))
+    return { items: rows.map(mapItem), total, years }
+  }
+
+  deleteItem(platform: string, workId: string): { dirPath: string | null; filePaths: string[] } {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare('SELECT dirPath FROM download_items WHERE platform=? AND workId=?')
+        .get(platform, workId) as Row | undefined
+      const files = this.db
+        .prepare('SELECT filePath FROM download_files WHERE platform=? AND workId=?')
+        .all(platform, workId) as Row[]
+      this.db.prepare('DELETE FROM download_files WHERE platform=? AND workId=?').run(platform, workId)
+      this.db.prepare('DELETE FROM download_tags WHERE platform=? AND workId=?').run(platform, workId)
+      this.db.prepare('DELETE FROM download_members WHERE platform=? AND workId=?').run(platform, workId)
+      this.db.prepare('DELETE FROM download_items WHERE platform=? AND workId=?').run(platform, workId)
+      return {
+        dirPath: row?.dirPath == null ? null : String(row.dirPath),
+        filePaths: files.map((file) => String(file.filePath))
+      }
+    })
+  }
+
+  fileById(fileId: number): DownloadFileInfo | null {
+    const row = this.db.prepare('SELECT * FROM download_files WHERE id=?').get(fileId) as Row | undefined
+    return row ? mapFile(row) : null
+  }
+
+  folders(workId?: string, platform?: string): DownloadFolder[] {
+    const rows = this.db
+      .prepare(
+        `SELECT f.id, f.title,
+          (SELECT count(*) FROM download_members m WHERE m.folderId=f.id) AS count,
+          CASE WHEN ? <> '' THEN EXISTS(SELECT 1 FROM download_members x WHERE x.folderId=f.id AND x.platform=? AND x.workId=?) ELSE 0 END AS included
+         FROM download_folders f ORDER BY f.title, f.id`
+      )
+      .all(workId ?? '', platform ?? '', workId ?? '') as Row[]
+    return rows.map((row) => ({
+      id: Number(row.id),
+      title: String(row.title),
+      count: Number(row.count),
+      included: !!row.included
+    }))
+  }
+
+  changeFolder(
+    input:
+      | { action: 'create'; name: string }
+      | { action: 'rename'; folderId: number; name: string }
+      | { action: 'delete'; folderId: number }
+  ): null {
+    const { action } = input
+    if (action === 'delete') {
+      const result = this.db.prepare('DELETE FROM download_folders WHERE id=?').run(input.folderId)
+      if (!result.changes) throw new AppError('INVALID_INPUT', '分组已不存在，请刷新后重试。')
+      return null
+    }
+    const existing = this.db.prepare('SELECT id FROM download_folders WHERE title=?').get(input.name) as Row | undefined
+    if (action === 'create') {
+      if (existing) throw new AppError('INVALID_INPUT', '已有同名分组。')
+      this.db.prepare('INSERT INTO download_folders(title) VALUES(?)').run(input.name)
+      return null
+    }
+    if (existing && Number(existing.id) !== input.folderId) throw new AppError('INVALID_INPUT', '已有同名分组。')
+    const result = this.db.prepare('UPDATE download_folders SET title=? WHERE id=?').run(input.name, input.folderId)
+    if (!result.changes) throw new AppError('INVALID_INPUT', '分组已不存在，请刷新后重试。')
+    return null
+  }
+
+  addToFolder(input: {
+    items: { platform: string; workId: string }[]
+    folderIds: number[]
+    newFolder?: string
+  }): { count: number } {
+    return this.transaction(() => {
+      const seen = new Set<string>()
+      const items = input.items.filter((item) => {
+        const key = `${item.platform}:${item.workId}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      const folderIds = new Set(input.folderIds)
+      if (input.newFolder) {
+        this.db
+          .prepare('INSERT INTO download_folders(title) VALUES(?) ON CONFLICT(title) DO NOTHING')
+          .run(input.newFolder)
+        const row = this.db.prepare('SELECT id FROM download_folders WHERE title=?').get(input.newFolder) as Row
+        folderIds.add(Number(row.id))
+      }
+      if (!folderIds.size) throw new AppError('INVALID_INPUT', '请选择或新建一个分组。')
+      const findItem = this.db.prepare('SELECT 1 FROM download_items WHERE platform=? AND workId=?')
+      for (const item of items) {
+        if (!findItem.get(item.platform, item.workId))
+          throw new AppError('WORK_NOT_FOUND', '部分作品不在下载库中，请刷新后重试。')
+      }
+      const findFolder = this.db.prepare('SELECT 1 FROM download_folders WHERE id=?')
+      for (const folderId of folderIds) {
+        if (!findFolder.get(folderId)) throw new AppError('INVALID_INPUT', '分组已变化，请刷新后重试。')
+      }
+      const insert = this.db.prepare(
+        'INSERT OR IGNORE INTO download_members(folderId, platform, workId) VALUES(?,?,?)'
+      )
+      for (const folderId of folderIds) {
+        for (const item of items) insert.run(folderId, item.platform, item.workId)
+      }
+      return { count: items.length }
+    })
+  }
+
+  removeFromFolder(input: {
+    folderId: number
+    items: { platform: string; workId: string }[]
+  }): { removed: number } {
+    return this.transaction(() => {
+      const remove = this.db.prepare(
+        'DELETE FROM download_members WHERE folderId=? AND platform=? AND workId=?'
+      )
+      let removed = 0
+      for (const item of input.items) {
+        const result = remove.run(input.folderId, item.platform, item.workId)
+        removed += Number(result.changes)
+      }
+      return { removed }
+    })
+  }
+}

@@ -1,0 +1,482 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Info, Layers, Loader2 } from 'lucide-react'
+import { PLATFORMS, platformLabel, type Account, type Snapshot } from '../../shared/contracts'
+import { call, errorMessage } from './api'
+import { Sidebar, type PageId } from './components/Sidebar'
+import { TitleBar } from './components/TitleBar'
+import { AccountsPage } from './components/AccountsPage'
+import { LikesPage } from './components/LikesPage'
+import { FavoritesPage } from './components/FavoritesPage'
+import { LocalLibraryPage } from './components/LocalLibraryPage'
+import { TasksPage } from './components/TasksPage'
+import { SettingsPage } from './components/SettingsPage'
+import type { QueueEntry } from './components/Player'
+import { ConfirmModal, Modal, PromptModal } from './components/Modal'
+
+type ToastKind = 'info' | 'success' | 'error'
+interface Toast {
+  id: number
+  kind: ToastKind
+  text: string
+}
+
+type Notify = (text: string, kind?: ToastKind) => void
+
+function AddAccountDialog(props: {
+  busy: boolean
+  onClose: () => void
+  onSubmit: (name: string, platform: string) => void
+}) {
+  const [name, setName] = useState('')
+  const [platform, setPlatform] = useState('douyin')
+  const trimmed = name.trim()
+  return (
+    <Modal
+      title="添加账号"
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose} disabled={props.busy}>
+            取消
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={props.busy || !trimmed}
+            onClick={() => trimmed && props.onSubmit(trimmed, platform)}
+          >
+            {props.busy ? '创建中…' : '创建并登录'}
+          </button>
+        </>
+      }
+    >
+      <div className="modal-desc">
+        选择平台并给账号取一个本地显示名称，创建后会立即打开{platformLabel(platform)}登录窗口。每个账号使用独立的登录分区，数据互不干扰；侧边栏会按「平台 · 用户名」展示该账号。
+      </div>
+      <div className="field">
+        <label>平台</label>
+        <div className="segmented">
+          {PLATFORMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={platform === item.id ? 'active' : ''}
+              disabled={props.busy}
+              onClick={() => setPlatform(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="field">
+        <label>账号名称</label>
+        <input
+          className="input"
+          autoFocus
+          maxLength={40}
+          value={name}
+          placeholder="例如：主号"
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && trimmed && !props.busy)
+              props.onSubmit(trimmed, platform)
+          }}
+        />
+      </div>
+    </Modal>
+  )
+}
+
+export function App() {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [page, setPage] = useState<PageId>('accounts')
+  const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(new Set())
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const [addOpen, setAddOpen] = useState(false)
+  const [renameTarget, setRenameTarget] = useState<Account | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<Account | null>(null)
+  const [dialogBusy, setDialogBusy] = useState(false)
+  const [pendingAccountId, setPendingAccountId] = useState<string | null>(null)
+  const toastSeq = useRef(0)
+  const expandedInit = useRef(false)
+
+  const notify: Notify = useCallback((text, kind = 'info') => {
+    const id = (toastSeq.current += 1)
+    setToasts((previous) => [...previous.slice(-3), { id, kind, text }])
+    setTimeout(
+      () => setToasts((previous) => previous.filter((toast) => toast.id !== id)),
+      kind === 'error' ? 6000 : 3800
+    )
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    call('snapshot', {})
+      .then((next) => {
+        if (alive) setSnapshot(next)
+      })
+      .catch((error) => {
+        notify(errorMessage(error, '无法连接后台服务，请重启应用。'), 'error')
+      })
+    const off = window.collecthub.onChanged(() => {
+      void call('snapshot', {})
+        .then((next) => setSnapshot(next))
+        .catch(() => undefined)
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [notify])
+
+  useEffect(() => {
+    if (snapshot) document.documentElement.dataset.theme = snapshot.theme
+  }, [snapshot?.theme])
+
+  const accounts = snapshot?.accounts ?? []
+  const accountIds = accounts.map((account) => account.id).join(',')
+
+  // Expand the active account on first load; prune removed accounts.
+  useEffect(() => {
+    if (!snapshot) return
+    if (!expandedInit.current && accounts.length) {
+      expandedInit.current = true
+      const first = snapshot.activeAccountId ?? accounts[0]?.id
+      if (first) setExpandedAccounts(new Set([first]))
+    }
+    setExpandedAccounts((previous) => {
+      if (!previous.size) return previous
+      const existing = new Set(accounts.map((account) => account.id))
+      let changed = false
+      const next = new Set<string>()
+      for (const id of previous) {
+        if (existing.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : previous
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountIds])
+
+  const snapshotActiveId = snapshot?.activeAccountId ?? null
+  useEffect(() => {
+    if (pendingAccountId && snapshotActiveId === pendingAccountId) setPendingAccountId(null)
+  }, [snapshotActiveId, pendingAccountId])
+
+  const effectiveActiveId =
+    pendingAccountId && accounts.some((account) => account.id === pendingAccountId)
+      ? pendingAccountId
+      : snapshotActiveId
+  const activeAccount =
+    accounts.find((account) => account.id === effectiveActiveId) ?? accounts[0] ?? null
+  const activeAccountId = activeAccount?.id ?? null
+
+  useEffect(() => {
+    if (activeAccount?.platform === 'pixiv' && page === 'likes') setPage('favorites')
+  }, [activeAccount?.platform, page])
+
+  const switchTo = async (accountId: string) => {
+    if (accountId === activeAccountId) return
+    setPendingAccountId(accountId)
+    try {
+      await call('switchAccount', { accountId })
+    } catch (error) {
+      setPendingAccountId(null)
+      throw error
+    }
+  }
+
+  const handleToggleAccount = (accountId: string) => {
+    if (accountId !== activeAccountId) {
+      void switchTo(accountId).catch((error) => notify(errorMessage(error), 'error'))
+    }
+    setExpandedAccounts((previous) => {
+      const next = new Set(previous)
+      if (next.has(accountId)) next.delete(accountId)
+      else next.add(accountId)
+      return next
+    })
+  }
+
+  const handleOpenAccountPage = async (account: Account, target: 'likes' | 'favorites') => {
+    const previousPage = page
+    setExpandedAccounts((previous) => new Set(previous).add(account.id))
+    setPage(target)
+    if (account.id === activeAccountId) return
+    setPendingAccountId(account.id)
+    try {
+      await call('switchAccount', { accountId: account.id })
+    } catch (error) {
+      setPendingAccountId(null)
+      setPage(previousPage)
+      notify(errorMessage(error), 'error')
+    }
+  }
+
+  const handleLogin = async (account: Account) => {
+    try {
+      await call('login', { accountId: account.id })
+      notify(`已打开${platformLabel(account.platform)}登录窗口，请在窗口中完成登录。`, 'info')
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    }
+  }
+
+  const handleAddAccount = async (name: string, platform: string) => {
+    setDialogBusy(true)
+    try {
+      const account = await call('createAccount', { platform, name })
+      setAddOpen(false)
+      setExpandedAccounts((previous) => new Set(previous).add(account.id))
+      setPage('accounts')
+      await call('login', { accountId: account.id })
+      notify(
+        `账号已创建并显示在侧边栏，请在打开的${platformLabel(platform)}窗口中完成登录。`,
+        'info'
+      )
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    } finally {
+      setDialogBusy(false)
+    }
+  }
+
+  const handleRename = async (name: string) => {
+    if (!renameTarget) return
+    setDialogBusy(true)
+    try {
+      await call('renameAccount', { accountId: renameTarget.id, name })
+      notify('账号已重命名。', 'success')
+      setRenameTarget(null)
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    } finally {
+      setDialogBusy(false)
+    }
+  }
+
+  const handleRemove = async () => {
+    if (!removeTarget) return
+    setDialogBusy(true)
+    try {
+      await call('removeAccount', { accountId: removeTarget.id })
+      notify('账号已删除。', 'success')
+      setRemoveTarget(null)
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    } finally {
+      setDialogBusy(false)
+    }
+  }
+
+  const openPlayer = async (entries: QueueEntry[], startIndex: number) => {
+    if (!entries.length) return
+    const maxQueue = 2000
+    let queue = entries
+    let index = Math.max(0, Math.min(startIndex, entries.length - 1))
+    if (queue.length > maxQueue) {
+      const from = Math.max(0, Math.min(index - Math.floor(maxQueue / 2), queue.length - maxQueue))
+      queue = queue.slice(from, from + maxQueue)
+      index -= from
+    }
+    try {
+      await call('openPlayer', {
+        entries: queue.map((entry) => ({
+          platform: entry.platform,
+          workId: entry.workId,
+          title: entry.title,
+          author: entry.author,
+          coverUrl: entry.coverUrl,
+          accountId: entry.accountId,
+          local: !entry.accountId
+        })),
+        startIndex: index
+      })
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    }
+  }
+
+  const cancelAuth = async () => {
+    try {
+      await call('cancelAuth', {})
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    }
+  }
+
+  if (!snapshot) {
+    return (
+      <div className="desktop-shell">
+        <TitleBar title="CollectHub" />
+        <div className="onboarding">
+          <div className="onboarding-card">
+            <div className="brand-mark">
+              <Layers size={22} />
+            </div>
+            <h1>CollectHub</h1>
+            <p style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+              <Loader2 size={16} className="spin" /> 正在启动本地服务…
+            </p>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const auth = snapshot.authentication
+  const authAccount = auth ? snapshot.accounts.find((item) => item.id === auth.accountId) : null
+  const authLabel = platformLabel(authAccount?.platform ?? snapshot.platform)
+
+  return (
+    <div className="desktop-shell">
+      <TitleBar title="CollectHub" />
+      <div className="app">
+      <Sidebar
+        snapshot={snapshot}
+        activeAccountId={activeAccountId}
+        page={page}
+        expandedAccounts={expandedAccounts}
+        onToggleAccount={handleToggleAccount}
+        onOpenAccountPage={(account, target) => void handleOpenAccountPage(account, target)}
+        onPage={setPage}
+        onAddAccount={() => setAddOpen(true)}
+      />
+      <main className="main">
+        {auth ? (
+          <div className="main-banner-wrap">
+            <div className="auth-banner">
+              <div className="row">
+                {auth.status === 'failed' ? (
+                  <AlertTriangle size={16} />
+                ) : (
+                  <Loader2 size={16} className="spin" />
+                )}
+                <div>
+                  <div className="title">
+                    {auth.kind === 'login' ? `${authLabel}登录` : `需要完成${authLabel}验证`}
+                  </div>
+                  <div>{auth.message}</div>
+                </div>
+                <div className="row-gap" style={{ marginLeft: 'auto' }}>
+                  {auth.status === 'failed' ? (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={() => {
+                        const account = snapshot.accounts.find((item) => item.id === auth.accountId)
+                        if (account) void handleLogin(account)
+                        else notify('请先添加账号后再登录。', 'info')
+                      }}
+                    >
+                      重试登录
+                    </button>
+                  ) : null}
+                  <button className="btn btn-sm" onClick={() => void cancelAuth()}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+        <div
+          key={
+            page === 'likes' || page === 'favorites'
+              ? `${page}:${activeAccountId ?? ''}`
+              : page
+          }
+          className="page-stage"
+        >
+          {page === 'accounts' ? (
+            <AccountsPage
+              snapshot={snapshot}
+              activeAccountId={activeAccountId}
+              notify={notify}
+              onAddAccount={() => setAddOpen(true)}
+              onLogin={(account) => void handleLogin(account)}
+              onRename={(account) => setRenameTarget(account)}
+              onRemove={(account) => setRemoveTarget(account)}
+            />
+          ) : null}
+          {page === 'likes' ? (
+            <LikesPage
+              snapshot={snapshot}
+              account={activeAccount}
+              notify={notify}
+              onPlay={openPlayer}
+              onOpenAccountDialog={() => setAddOpen(true)}
+            />
+          ) : null}
+          {page === 'favorites' ? (
+            <FavoritesPage
+              snapshot={snapshot}
+              account={activeAccount}
+              notify={notify}
+              onPlay={openPlayer}
+              onOpenAccountDialog={() => setAddOpen(true)}
+            />
+          ) : null}
+          {page === 'local' ? (
+            <LocalLibraryPage snapshot={snapshot} notify={notify} onPlay={openPlayer} />
+          ) : null}
+          {page === 'tasks' ? <TasksPage snapshot={snapshot} notify={notify} /> : null}
+          {page === 'settings' ? <SettingsPage snapshot={snapshot} notify={notify} /> : null}
+        </div>
+      </main>
+
+      {addOpen ? (
+        <AddAccountDialog
+          busy={dialogBusy}
+          onClose={() => {
+            if (!dialogBusy) setAddOpen(false)
+          }}
+          onSubmit={(name, platform) => void handleAddAccount(name, platform)}
+        />
+      ) : null}
+
+      {renameTarget ? (
+        <PromptModal
+          title="重命名账号"
+          label="账号名称"
+          defaultValue={renameTarget.name}
+          busy={dialogBusy}
+          onConfirm={(name) => void handleRename(name)}
+          onClose={() => {
+            if (!dialogBusy) setRenameTarget(null)
+          }}
+        />
+      ) : null}
+
+      {removeTarget ? (
+        <ConfirmModal
+          title="删除账号"
+          danger
+          confirmLabel="删除账号"
+          busy={dialogBusy}
+          onConfirm={() => void handleRemove()}
+          onClose={() => {
+            if (!dialogBusy) setRemoveTarget(null)
+          }}
+        >
+          确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录与登录状态会从本机移除；全局本地库中的作品记录与已下载文件不会被删除。
+        </ConfirmModal>
+      ) : null}
+
+      <div className="toast-wrap">
+        {toasts.map((toast) => (
+          <div className={`toast toast-${toast.kind}`} key={toast.id}>
+            {toast.kind === 'error' ? (
+              <AlertTriangle size={15} />
+            ) : toast.kind === 'success' ? (
+              <CheckCircle2 size={15} />
+            ) : (
+              <Info size={15} />
+            )}
+            <span>{toast.text}</span>
+          </div>
+        ))}
+      </div>
+      </div>
+    </div>
+  )
+}

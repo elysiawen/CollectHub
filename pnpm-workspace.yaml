@@ -1,0 +1,8 @@
+allowBuilds:
+  electron: true
+  esbuild: true
+  electron-winstaller: false
+# 固定依赖仓库路径，避免与全局 pnpm 配置不一致而触发整目录重装
+storeDir: D:/CodeSpace/collect/.pnpm-store
+# 运行脚本前不自动校验 / 重装 node_modules（Electron 运行时由 scripts/ensure-electron.mjs 负责校验）
+verifyDepsBeforeRun: false

@@ -1,0 +1,411 @@
+import { describe, expect, it } from 'vitest'
+import type { DownloadContentPreferences } from '../../src/shared/preferences'
+import { AppError } from '../../src/main/errors'
+import {
+  buildXhsDownloadPlan,
+  buildXhsMedia,
+  normalizeXhsUrl,
+  parseXhsCommentPage,
+  parseXhsIdentity,
+  parseXhsListPage,
+  parseXhsNoteHtml,
+  parseXhsSnapshot,
+  pickXhsVideo,
+  xhsImageToken,
+  xhsTimeFromNoteId
+} from '../../src/main/platforms/xiaohongshu/parse'
+
+const prefs: DownloadContentPreferences = {
+  video: true,
+  images: true,
+  liveVideos: true,
+  music: true,
+  cover: true
+}
+
+const noteFixture = {
+  noteId: '6a9f840600000000260196aa',
+  title: '测试视频',
+  desc: '描述',
+  type: 'video',
+  time: 1735689600000,
+  user: {
+    userId: '6396cb1b0000000026007d94',
+    nickname: 'Sakura.小文',
+    avatar: 'http://sns-avatar-qc.xhscdn.com/avatar/demo.jpg'
+  },
+  interactInfo: { liked: true, collected: false, likedCount: 12, collectedCount: 3, commentCount: 4, shareCount: 2 },
+  tagList: [{ name: '旅行' }, { name: '摄影' }],
+  xsecToken: 'ABRJ-token',
+  imageList: [
+    {
+      fileId: 'cover-file-id',
+      urlDefault: 'http://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/cover-default!nd_dft',
+      urlPre: 'https://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/cover-pre!nd_dft',
+      width: 1080,
+      height: 1440,
+      livePhoto: false
+    }
+  ],
+  video: {
+    media: {
+      stream: {
+        EF4: [
+          {
+            width: 1280,
+            height: 720,
+            videoBitrate: 1500,
+            size: 1000,
+            format: 'mp4',
+            masterUrl: 'http://sns-video-bd.xhscdn.com/720-master.mp4',
+            backupUrls: ['http://sns-video-bd.xhscdn.com/720.mp4']
+          }
+        ],
+        EF5: [
+          {
+            width: 1920,
+            height: 1080,
+            videoBitrate: 3500,
+            size: 3000,
+            format: 'fmp4',
+            backupUrls: ['https://sns-video-bd.xhscdn.com/1080.mp4'],
+            masterUrl: 'https://sns-video-bd.xhscdn.com/1080-master.mp4'
+          }
+        ]
+      }
+    }
+  }
+}
+
+function htmlWithState(state: unknown): string {
+  return `<html><body><script>window.__INITIAL_STATE__=${JSON.stringify(state)}</script></body></html>`
+}
+
+describe('xiaohongshu parse', () => {
+  it('normalizes media urls and extracts image tokens', () => {
+    expect(normalizeXhsUrl('http://sns-img-bd.xhscdn.com/abc')).toBe('https://sns-img-bd.xhscdn.com/abc')
+    expect(normalizeXhsUrl('https://evil.example.com/a.jpg')).toBeNull()
+    expect(
+      xhsImageToken('https://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/token123!nd_dft')
+    ).toBe('token123')
+  })
+
+  it('parses identity payloads from the page state', () => {
+    expect(
+      parseXhsIdentity({ loggedIn: true, userId: '6396cb1b0000000026007d94', nickname: 'Sakura.小文', imageb: 'http://sns-avatar-qc.xhscdn.com/a.jpg' })
+    ).toEqual({
+      remoteId: '6396cb1b0000000026007d94',
+      nickname: 'Sakura.小文',
+      avatarUrl: 'https://sns-avatar-qc.xhscdn.com/a.jpg'
+    })
+    expect(() => parseXhsIdentity({ loggedIn: false })).toThrow(AppError)
+  })
+
+  it('parses note html with initial state containing new Map / undefined', () => {
+    const html = `<html><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"${noteFixture.noteId}":{"note":${JSON.stringify(noteFixture)}}},"map":new Map([]),"undef":undefined},"user":{"loggedIn":true}}</script></html>`
+    const parsed = parseXhsNoteHtml(html, noteFixture.noteId)
+    expect(parsed.loggedIn).toBe(true)
+    expect(parsed.note?.id).toBe(noteFixture.noteId)
+    expect(parsed.note?.title).toBe('测试视频')
+    expect(parsed.note?.mediaType).toBe('video')
+    expect(parsed.note?.publishedAt).toBe(1735689600)
+    expect(parsed.note?.xsecToken).toBe('ABRJ-token')
+    expect(parsed.note?.tags).toEqual(['旅行', '摄影'])
+    expect(parsed.note?.streams).toHaveLength(2)
+    expect(parsed.note?.images[0]?.originalUrl).toBe('https://sns-img-bd.xhscdn.com/cover-file-id')
+  })
+
+  it('prefers originVideoKey and otherwise picks the highest stream', () => {
+    const html = htmlWithState({
+      note: { noteDetailMap: { [noteFixture.noteId]: { note: noteFixture } } },
+      user: { loggedIn: true }
+    })
+    const note = parseXhsNoteHtml(html, noteFixture.noteId).note!
+    expect(pickXhsVideo(note)?.url).toBe('https://sns-video-bd.xhscdn.com/1080.mp4')
+    expect(pickXhsVideo(note)?.height).toBe(1080)
+
+    const withOrigin = parseXhsNoteHtml(
+      htmlWithState({
+        note: {
+          noteDetailMap: {
+            [noteFixture.noteId]: {
+              note: {
+                ...noteFixture,
+                video: { ...noteFixture.video, consumer: { originVideoKey: 'origin/key.mp4' } }
+              }
+            }
+          }
+        },
+        user: { loggedIn: true }
+      }),
+      noteFixture.noteId
+    ).note!
+    expect(pickXhsVideo(withOrigin)).toMatchObject({
+      url: 'https://sns-video-bd.xhscdn.com/origin/key.mp4',
+      original: true
+    })
+  })
+
+  it('builds a download plan following XHS-Downloader quality rules', () => {
+    const note = parseXhsNoteHtml(
+      htmlWithState({
+        note: { noteDetailMap: { [noteFixture.noteId]: { note: noteFixture } } },
+        user: { loggedIn: true }
+      }),
+      noteFixture.noteId
+    ).note!
+    const plan = buildXhsDownloadPlan(note, noteFixture.noteId, prefs)
+    expect(plan.platform).toBe('xiaohongshu')
+    expect(plan.meta.dirPath).toBe(
+      `xiaohongshu/6396cb1b0000000026007d94/${noteFixture.noteId}`
+    )
+    expect(plan.meta.video?.qualityLabel).toBe('1080p')
+    const video = plan.files.find((file) => file.kind === 'video')
+    expect(video?.url).toBe('https://sns-video-bd.xhscdn.com/1080.mp4')
+    const cover = plan.files.find((file) => file.kind === 'cover')
+    expect(cover?.url).toBe('https://sns-img-bd.xhscdn.com/cover-file-id')
+    expect(buildXhsMedia(note).videos[0]).toBe('https://sns-video-bd.xhscdn.com/1080.mp4')
+  })
+
+  it('builds gallery images and live photo files', () => {
+    const gallery = {
+      noteId: '6a9f840600000000260196bb',
+      title: '',
+      desc: '图文说明',
+      type: 'normal',
+      time: 1735689600,
+      user: { userId: '6396cb1b0000000026007d94', nickname: '作者' },
+      interactInfo: { likedCount: 1, collectedCount: 2, commentCount: 3, shareCount: 4 },
+      tagList: [],
+      imageList: [
+        {
+          fileId: 'img-one',
+          urlDefault: 'https://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/img-one!nd',
+          width: 1080,
+          height: 1440,
+          livePhoto: true,
+          stream: {
+            h264: [
+              {
+                masterUrl: 'http://sns-video-bd.xhscdn.com/live-one.mp4',
+                backupUrls: []
+              }
+            ]
+          }
+        },
+        {
+          urlDefault: 'https://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/img-two!nd',
+          width: 800,
+          height: 600
+        }
+      ]
+    }
+    const note = parseXhsNoteHtml(
+      htmlWithState({
+        note: { noteDetailMap: { [gallery.noteId]: { note: gallery } } },
+        user: { loggedIn: true }
+      }),
+      gallery.noteId
+    ).note!
+    expect(note.mediaType).toBe('gallery')
+    expect(note.isLive).toBe(true)
+    expect(note.title).toBe('图文说明')
+    const plan = buildXhsDownloadPlan(note, gallery.noteId, prefs)
+    expect(plan.files.filter((file) => file.kind === 'image').map((file) => file.url)).toEqual([
+      'https://sns-img-bd.xhscdn.com/img-one',
+      'https://sns-img-bd.xhscdn.com/img-two'
+    ])
+    expect(plan.files.find((file) => file.kind === 'live')?.url).toBe(
+      'https://sns-video-bd.xhscdn.com/live-one.mp4'
+    )
+    expect(plan.files.some((file) => file.kind === 'cover')).toBe(false)
+    expect(buildXhsMedia(note).images.map((image) => image.url)).toEqual([
+      'https://sns-img-bd.xhscdn.com/img-one',
+      'https://sns-img-bd.xhscdn.com/img-two'
+    ])
+    expect(() =>
+      buildXhsDownloadPlan(note, gallery.noteId, {
+        ...prefs,
+        images: false,
+        liveVideos: false,
+        cover: false
+      })
+    ).toThrow(AppError)
+  })
+
+  it('parses liked list pages and rejects stalled cursors', () => {
+    const page = parseXhsListPage(
+      {
+        success: true,
+        code: 0,
+        data: {
+          cursor: '6a9f840600000000260196aa',
+          has_more: true,
+          notes: [
+            {
+              note_id: '6a9f840600000000260196aa',
+              display_title: '标题',
+              type: 'video',
+              xsec_token: 'token',
+              cover: {
+                url_default: 'http://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/cover!nd'
+              },
+              user: { nickname: '作者', avatar: 'https://sns-avatar-qc.xhscdn.com/a.jpg', user_id: '6396cb1b0000000026007d94' },
+              interact_info: { liked: true, liked_count: 5 }
+            }
+          ]
+        }
+      },
+      'likes',
+      '0'
+    )
+    expect(page.hasMore).toBe(true)
+    expect(page.cursor).toBe('6a9f840600000000260196aa')
+    expect(page.items[0]).toMatchObject({
+      platform: 'xiaohongshu',
+      id: '6a9f840600000000260196aa',
+      title: '标题',
+      author: '作者',
+      authorId: '6396cb1b0000000026007d94',
+      mediaType: 'video',
+      publishedAt: 1788838918,
+      xsecToken: 'token',
+      coverUrl: 'https://sns-webpic-qc.xhscdn.com/202501/notes_pre_post/cover!nd'
+    })
+    expect(() =>
+      parseXhsListPage(
+        {
+          success: true,
+          code: 0,
+          data: {
+            cursor: 'same-cursor',
+            has_more: true,
+            notes: [{ note_id: '6a9f840600000000260196aa', display_title: 'x', type: 'normal' }]
+          }
+        },
+        'likes',
+        'same-cursor'
+      )
+    ).toThrow(/没有推进/)
+    expect(() =>
+      parseXhsListPage({ success: false, code: -100, msg: '请先登录' }, 'likes', '0')
+    ).toThrow(AppError)
+  })
+
+  it('parses SSR profile snapshots and uses last note id as next cursor', () => {
+    const page = parseXhsSnapshot({
+      entries: [
+        {
+          id: '6b1e59d40000000029011704',
+          note: {
+            noteId: '6b1e59d40000000029011704',
+            displayTitle: '第一条',
+            type: 'normal',
+            xsecToken: 'ABEx-token',
+            cover: {
+              urlDefault: 'http://sns-webpic-qc.xhscdn.com/202612/notes_pre_post/cover-one!n',
+              urlPre: 'http://sns-webpic-qc.xhscdn.com/202612/notes_pre_post/cover-one-pre!n',
+              width: 100,
+              height: 100,
+              infoList: []
+            },
+            user: { nickname: '作者甲', avatar: 'https://sns-avatar-qc.xhscdn.com/a.jpg', userId: 'author-1' },
+            interactInfo: { liked: true, likedCount: '12' }
+          }
+        },
+        {
+          id: '6b2b7183000000002802123a',
+          note: {
+            noteId: '6b2b7183000000002802123a',
+            displayTitle: '第二条',
+            type: 'video',
+            cover: {
+              urlDefault: 'http://sns-webpic-qc.xhscdn.com/202612/notes_pre_post/cover-two!n',
+              infoList: [{ url: 'http://sns-webpic-qc.xhscdn.com/202612/notes_pre_post/cover-two-alt!n' }]
+            },
+            user: { nickname: '作者乙', userId: 'author-2' }
+          }
+        }
+      ],
+      cursor: 'whatever-server-cursor',
+      hasMore: true
+    })
+    expect(page.hasMore).toBe(true)
+    expect(page.cursor).toBe('6b2b7183000000002802123a')
+    expect(page.items.map((item) => item.id)).toEqual([
+      '6b1e59d40000000029011704',
+      '6b2b7183000000002802123a'
+    ])
+    expect(xhsTimeFromNoteId('6b1e59d40000000029011704')).toBe(1797151188)
+    expect(xhsTimeFromNoteId('not-a-note-id')).toBe(0)
+    expect(page.items[0]).toMatchObject({
+      platform: 'xiaohongshu',
+      title: '第一条',
+      author: '作者甲',
+      authorId: 'author-1',
+      mediaType: 'gallery',
+      publishedAt: 1797151188,
+      xsecToken: 'ABEx-token',
+      coverUrl: 'https://sns-webpic-qc.xhscdn.com/202612/notes_pre_post/cover-one!n'
+    })
+    expect(page.items[1]?.mediaType).toBe('video')
+
+    const finished = parseXhsSnapshot({
+      entries: [
+        {
+          id: '6ad7105b00000000290180e9',
+          note: {
+            noteId: '6ad7105b00000000290180e9',
+            displayTitle: '收藏',
+            type: 'normal',
+            user: { nickname: '作者丙', userId: 'author-3' }
+          }
+        }
+      ],
+      hasMore: false
+    })
+    expect(finished).toMatchObject({ hasMore: false, cursor: '0' })
+    expect(finished.items).toHaveLength(1)
+    expect(parseXhsSnapshot({ entries: [], hasMore: false })).toEqual({
+      items: [],
+      cursor: '0',
+      hasMore: false
+    })
+  })
+
+  it('parses comment pages', () => {
+    const page = parseXhsCommentPage(
+      {
+        success: true,
+        code: 0,
+        data: {
+          cursor: 'next-cursor',
+          has_more: true,
+          comments: [
+            {
+              id: 'comment-1',
+              content: '好看[微笑R]',
+              like_count: 7,
+              create_time: 1735689600000,
+              sub_comment_count: 2,
+              ip_location: '上海',
+              user_info: { nickname: '评论者', image: 'http://sns-avatar-qc.xhscdn.com/u.jpg' }
+            }
+          ]
+        }
+      },
+      noteFixture.noteId,
+      '0'
+    )
+    expect(page.nextCursor).toBe('next-cursor')
+    expect(page.items[0]).toMatchObject({
+      id: 'comment-1',
+      text: '好看[微笑R]',
+      author: '评论者',
+      avatarUrl: 'https://sns-avatar-qc.xhscdn.com/u.jpg',
+      publishedAt: 1735689600,
+      likes: 7,
+      replies: 2
+    })
+  })
+})

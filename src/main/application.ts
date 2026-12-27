@@ -1,0 +1,652 @@
+import { app, clipboard, dialog, shell } from 'electron'
+import type { BrowserWindow } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { existsSync, promises as fs, statSync } from 'node:fs'
+import { basename, isAbsolute, join, sep } from 'node:path'
+import {
+  commands,
+  type Command,
+  type Diagnostics,
+  type PlayerQueueEntry,
+  type Snapshot,
+  type Theme
+} from '../shared/contracts'
+import {
+  themeSchema,
+  type AppPreferences,
+  type DownloadContentPreferences
+} from '../shared/preferences'
+import { AppError } from './errors'
+import type { Database } from './storage/client'
+import { DouyinAdapter } from './platforms/douyin/adapter'
+import { DouyinEngine } from './platforms/douyin/engine'
+import { XiaohongshuAdapter } from './platforms/xiaohongshu/adapter'
+import { XiaohongshuEngine } from './platforms/xiaohongshu/engine'
+import { PixivAdapter } from './platforms/pixiv/adapter'
+import { PixivEngine } from './platforms/pixiv/engine'
+import { PlatformRouter } from './platforms/router'
+import { getAdapter, registerAdapter } from './platforms'
+import { AuthService } from './services/auth'
+import { CollectionService } from './services/collection'
+import { FavoritesService } from './services/favorites'
+import { DownloadManager } from './services/downloads'
+
+const ACTIVE_ACCOUNT_KEY = 'activeAccountId'
+
+function parseTheme(value: string | null): Theme {
+  const parsed = themeSchema.safeParse(value)
+  return parsed.success ? parsed.data : 'light'
+}
+
+export class Application {
+  private readonly router: PlatformRouter
+  private readonly auth: AuthService
+  private readonly collection: CollectionService
+  private readonly favorites: FavoritesService
+  private readonly downloads: DownloadManager
+  private readonly pixivEngine: PixivEngine
+  private preferencesCache: AppPreferences | null = null
+  private libraryRevision = 0
+  private changeTimer: ReturnType<typeof setTimeout> | null = null
+  private changePending = false
+  private readonly playerSessions = new Map<
+    string,
+    { entries: PlayerQueueEntry[]; startIndex: number }
+  >()
+
+  constructor(
+    private readonly deps: {
+      db: Database
+      userData: string
+      broadcastChanged: () => void
+      parent: () => BrowserWindow | null
+      openPlayerWindow: (sessionId: string) => void
+    }
+  ) {
+    const douyinEngine = new DouyinEngine(
+      () => this.notify(),
+      () => this.deps.parent()
+    )
+    const douyinAdapter = new DouyinAdapter(douyinEngine)
+    const xhsEngine = new XiaohongshuEngine(
+      () => this.notify(),
+      () => this.deps.parent()
+    )
+    const xhsAdapter = new XiaohongshuAdapter(xhsEngine, {
+      remoteIdOf: async (accountId) => {
+        const account = await this.deps.db.call('account', { accountId }).catch(() => null)
+        return account?.remoteId ?? null
+      },
+      tokenOf: async (workId) =>
+        (await this.deps.db.call('workToken', { platform: 'xiaohongshu', workId })) as string | null,
+      rememberToken: async (workId, token) => {
+        await this.deps.db.call('saveWorkToken', { platform: 'xiaohongshu', workId, token })
+      },
+      listKindOf: async (accountId, workId) =>
+        await this.deps.db.call('workListKind', { accountId, workId })
+    })
+    const pixivEngine = new PixivEngine(
+      () => this.notify(),
+      () => this.deps.parent()
+    )
+    this.pixivEngine = pixivEngine
+    const pixivAdapter = new PixivAdapter(pixivEngine, {
+      remoteIdOf: async (accountId) => {
+        const account = await this.deps.db.call('account', { accountId }).catch(() => null)
+        return account?.remoteId ?? null
+      }
+    })
+    this.router = new PlatformRouter([douyinAdapter, xhsAdapter, pixivAdapter])
+    registerAdapter(douyinAdapter)
+    registerAdapter(xhsAdapter)
+    registerAdapter(pixivAdapter)
+    this.auth = new AuthService({
+      adapter: this.router,
+      db: this.deps.db,
+      changed: () => this.notify()
+    })
+    const onAuthRequired = (accountId: string, kind: 'login' | 'verification') => {
+      void this.auth.start(accountId, kind)
+    }
+    this.collection = new CollectionService({
+      adapter: this.router,
+      db: this.deps.db,
+      changed: () => this.notify(),
+      onAuthRequired
+    })
+    this.favorites = new FavoritesService({
+      adapter: this.router,
+      db: this.deps.db,
+      changed: () => this.notify(),
+      onAuthRequired
+    })
+    this.downloads = new DownloadManager({
+      db: this.deps.db,
+      changed: () => this.notify(),
+      libraryChanged: () => {
+        this.libraryRevision += 1
+      },
+      getDownloadRoot: () => this.downloadRoot(),
+      getContentPrefs: () => this.contentPrefs(),
+      onAuthRequired
+    })
+    this.router.setAttentionHandler((event) => {
+      if (event.type === 'closed') this.auth.handleWindowClosed(event.accountId)
+    })
+  }
+
+  async init(): Promise<void> {
+    const accounts = await this.deps.db.call('accounts', undefined)
+    for (const account of accounts) this.router.bindAccount(account.id, account.platform)
+    this.preferencesCache = await this.deps.db.call('preferences', undefined)
+  }
+
+  releasePlayerSession(sessionId: string): void {
+    this.playerSessions.delete(sessionId)
+  }
+
+  async pixivMediaCookie(url: string): Promise<string | null> {
+    try {
+      const host = new URL(url).hostname
+      if (!/(?:^|\.)(?:pximg\.net|pixiv\.org)$/.test(host)) return null
+      const accounts = await this.deps.db.call('accounts', undefined)
+      const activeId = await this.deps.db.call('setting', { key: ACTIVE_ACCOUNT_KEY })
+      const account =
+        accounts.find((item) => item.platform === 'pixiv' && item.id === activeId) ??
+        accounts.find((item) => item.platform === 'pixiv')
+      if (!account) return null
+      const partition = this.pixivEngine.sessionFor(account.id)
+      const cookieNames = new Map<string, string>()
+      for (const cookieUrl of ['https://www.pixiv.net/', 'https://i.pximg.net/']) {
+        const cookies = await partition.cookies.get({ url: cookieUrl })
+        for (const cookie of cookies) {
+          if (cookie.value && !cookieNames.has(cookie.name))
+            cookieNames.set(cookie.name, cookie.value)
+        }
+      }
+      if (!cookieNames.size) return null
+      return [...cookieNames.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+    } catch {
+      return null
+    }
+  }
+
+  private downloadRoot(): string | null {
+    const root = this.preferencesCache?.downloadRoot?.trim()
+    return root ? root : null
+  }
+
+  private async pickDownloadRoot(): Promise<string | null> {
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 CollectHub 下载目录',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const parent = this.deps.parent()
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    const selected = result.filePaths[0]
+    await fs.mkdir(selected, { recursive: true })
+    this.preferencesCache = await this.deps.db.call('updatePreferences', {
+      downloadRoot: selected
+    })
+    this.notify()
+    return selected
+  }
+
+  private contentPrefs(): DownloadContentPreferences {
+    return (
+      this.preferencesCache?.downloadContent ?? {
+        video: true,
+        images: true,
+        liveVideos: true,
+        music: true,
+        cover: true
+      }
+    )
+  }
+
+  notify(immediate = false): void {
+    if (immediate) {
+      if (this.changeTimer) clearTimeout(this.changeTimer)
+      this.changeTimer = null
+      this.changePending = false
+      this.deps.broadcastChanged()
+      return
+    }
+    if (this.changePending) return
+    this.changePending = true
+    this.changeTimer = setTimeout(() => {
+      this.changePending = false
+      this.changeTimer = null
+      this.deps.broadcastChanged()
+    }, 140)
+  }
+
+  private async snapshot(): Promise<Snapshot> {
+    const db = this.deps.db
+    const accounts = await db.call('accounts', undefined)
+    const preferences =
+      this.preferencesCache ?? (await db.call('preferences', undefined))
+    const theme = parseTheme(await db.call('setting', { key: 'theme' }))
+    let activeAccountId: string | null = await db.call('setting', { key: ACTIVE_ACCOUNT_KEY })
+    if (!activeAccountId || !accounts.some((account) => account.id === activeAccountId)) {
+      activeAccountId = null
+      for (const account of accounts) {
+        const legacy: string | null = await db.call('setting', {
+          key: `activeAccount:${account.platform}`
+        })
+        if (legacy && accounts.some((other) => other.id === legacy)) {
+          activeAccountId = legacy
+          break
+        }
+      }
+      if (!activeAccountId) activeAccountId = accounts[0]?.id ?? null
+    }
+    const activeAccount = accounts.find((account) => account.id === activeAccountId) ?? null
+    const collection = activeAccountId
+      ? await db.call('collection', { accountId: activeAccountId })
+      : null
+    const favorites = activeAccountId
+      ? await db.call('favorites', { accountId: activeAccountId })
+      : null
+    const tasks = await db.call('downloadTasks', undefined)
+    const activeTasks = tasks
+      .filter((task) => ['waiting', 'running', 'paused'].includes(task.status))
+      .sort((a, b) => a.createdAt - b.createdAt)
+    const downloadTask =
+      activeTasks.find((task) => task.status !== 'paused') ?? activeTasks[0] ?? tasks[0] ?? null
+    return {
+      platform: activeAccount?.platform ?? 'douyin',
+      accounts,
+      activeAccountId,
+      engine: this.router.engineState(activeAccountId),
+      authentication: this.auth.getState(),
+      collection,
+      favorites,
+      downloadTask,
+      downloadProgress: this.downloads.currentSummary(downloadTask?.id ?? null),
+      theme,
+      preferences,
+      libraryRevision: this.libraryRevision,
+      downloadRoot: this.downloadRoot(),
+      version: app.getVersion()
+    }
+  }
+
+  async invoke(command: string, rawInput: unknown): Promise<unknown> {
+    const schema = commands[command as Command]
+    if (!schema) throw new AppError('INVALID_COMMAND', '不支持的指令。')
+    const parsed = schema.safeParse(rawInput ?? {})
+    if (!parsed.success) throw new AppError('INVALID_INPUT', '请求参数无效。')
+    const input = parsed.data as any
+    const db = this.deps.db
+
+    switch (command as Command) {
+      case 'snapshot':
+        return this.snapshot()
+
+      case 'createAccount': {
+        getAdapter(input.platform)
+        const account = await db.call('createAccount', {
+          id: randomUUID(),
+          platform: input.platform,
+          name: input.name,
+          now: Date.now()
+        })
+        this.router.bindAccount(account.id, account.platform)
+        await db.call('setting', { key: ACTIVE_ACCOUNT_KEY, value: account.id })
+        await db.call('setting', { key: `activeAccount:${input.platform}`, value: account.id })
+        this.notify()
+        return account
+      }
+      case 'switchAccount': {
+        const account = await db.call('account', { accountId: input.accountId })
+        await db.call('setting', { key: ACTIVE_ACCOUNT_KEY, value: account.id })
+        await db.call('setting', { key: `activeAccount:${account.platform}`, value: account.id })
+        this.notify()
+        return null
+      }
+      case 'renameAccount': {
+        const account = await db.call('renameAccount', input)
+        this.notify()
+        return account
+      }
+      case 'removeAccount': {
+        const account = await db.call('account', { accountId: input.accountId })
+        this.router.release(account.id)
+        if (this.auth.isActiveFor(account.id)) this.auth.cancel()
+        await db.call('deleteAccount', { accountId: account.id })
+        await this.router.clearStorage(account.id).catch(() => undefined)
+        this.router.forgetAccount(account.id)
+        this.libraryRevision += 1
+        this.notify()
+        return null
+      }
+      case 'login': {
+        await db.call('account', { accountId: input.accountId })
+        await this.auth.start(input.accountId, 'login')
+        return null
+      }
+      case 'cancelAuth':
+        this.auth.cancel()
+        return null
+      case 'probeAccount': {
+        const account = await db.call('account', { accountId: input.accountId })
+        if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录该账号。')
+        try {
+          const identity = await this.router.fetchIdentity(account.id)
+          const updated = await db.call('bindAccount', {
+            accountId: account.id,
+            remoteId: identity.remoteId,
+            nickname: identity.nickname,
+            avatarUrl: identity.avatarUrl,
+            verifiedAt: Date.now()
+          })
+          this.notify()
+          return updated
+        } catch (error) {
+          if (
+            error instanceof AppError &&
+            (error.code === 'AUTH_REQUIRED' || error.code === 'VERIFICATION_REQUIRED')
+          ) {
+            await this.auth.start(account.id, error.code === 'VERIFICATION_REQUIRED' ? 'verification' : 'login')
+          }
+          throw error
+        }
+      }
+
+      case 'query':
+        return db.call('query', input)
+      case 'matchingWorks':
+        return db.call('matchingWorks', input)
+      case 'collectionStart':
+        return this.collection.start(input.accountId, input.mode)
+      case 'collectionControl':
+        return this.collection.control(input.accountId, input.taskId, input.action)
+      case 'favoritesStart':
+        return this.favorites.start(input.accountId, input.mode)
+      case 'favoritesControl':
+        return this.favorites.control(input.accountId, input.taskId, input.action)
+      case 'favoriteFolders':
+        return db.call('favoriteFolders', { accountId: input.accountId })
+
+      case 'media': {
+        await db.call('account', { accountId: input.accountId })
+        const media = await this.withAuthHint(input.accountId, () =>
+          this.router.fetchMedia(input.accountId, input.workId)
+        )
+        media.progress = await db.call('playbackPosition', {
+          platform: media.work.platform,
+          workId: input.workId
+        })
+        if (media.work.coverUrl)
+          await db.call('workCover', {
+            platform: media.work.platform,
+            workId: media.work.id,
+            coverUrl: media.work.coverUrl
+          })
+        return media
+      }
+      case 'comments': {
+        await db.call('account', { accountId: input.accountId })
+        return this.withAuthHint(input.accountId, () =>
+          this.router.fetchComments(input.accountId, input.workId, {
+            ...(input.commentId ? { commentId: input.commentId } : {}),
+            cursor: input.cursor
+          })
+        )
+      }
+      case 'savePlayback':
+        return db.call('savePlayback', {
+          platform: input.platform,
+          workId: input.workId,
+          position: input.position
+        })
+
+      case 'preferences': {
+        this.preferencesCache = await db.call('updatePreferences', input.patch)
+        this.notify()
+        return this.preferencesCache
+      }
+      case 'theme':
+        await db.call('theme', { theme: input.theme })
+        this.notify()
+        return null
+      case 'chooseDownloadRoot': {
+        const selected = await this.pickDownloadRoot()
+        return selected ? { path: selected } : null
+      }
+      case 'openFolder': {
+        if (input.target === 'data') {
+          await shell.openPath(this.deps.userData)
+          return null
+        }
+        if (input.target === 'download') {
+          const root = this.downloadRoot()
+          if (!root) throw new AppError('DOWNLOAD_ROOT_MISSING', '尚未设置下载目录。')
+          await fs.mkdir(root, { recursive: true })
+          await shell.openPath(root)
+          return null
+        }
+        const item = await db.call('downloadItem', {
+          platform: input.platform ?? 'douyin',
+          workId: input.workId ?? ''
+        })
+        if (!item?.dirPath)
+          throw new AppError('DOWNLOAD_ITEM_MISSING', '该作品尚未下载到本地。')
+        if (!existsSync(item.dirPath))
+          throw new AppError('DOWNLOAD_IO', '下载目录不存在，可能已被移动或删除。')
+        await shell.openPath(item.dirPath)
+        return null
+      }
+      case 'copyWorkLink': {
+        let link: string
+        if (input.platform === 'xiaohongshu') {
+          link = `https://www.xiaohongshu.com/explore/${input.workId}`
+        } else if (input.platform === 'pixiv') {
+          link = `https://www.pixiv.net/artworks/${input.workId}`
+        } else {
+          const workType = await db.call('workType', {
+            platform: input.platform,
+            workId: input.workId
+          })
+          link = `https://www.douyin.com/${workType?.mediaType === 'gallery' ? 'note' : 'video'}/${input.workId}`
+        }
+        clipboard.writeText(link)
+        return null
+      }
+      case 'copyAuthorLink': {
+        const link =
+          input.platform === 'xiaohongshu'
+            ? `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(input.secUid)}`
+            : input.platform === 'pixiv'
+              ? `https://www.pixiv.net/users/${encodeURIComponent(input.secUid)}`
+              : `https://www.douyin.com/user/${encodeURIComponent(input.secUid)}`
+        clipboard.writeText(link)
+        return null
+      }
+      case 'openPlayer': {
+        const entries = input.entries as PlayerQueueEntry[]
+        const sessionId = randomUUID()
+        const startIndex = Math.max(0, Math.min(input.startIndex ?? 0, entries.length - 1))
+        this.playerSessions.set(sessionId, { entries, startIndex })
+        try {
+          this.deps.openPlayerWindow(sessionId)
+        } catch (error) {
+          this.playerSessions.delete(sessionId)
+          throw error
+        }
+        return null
+      }
+      case 'playerSession': {
+        const session = this.playerSessions.get(input.sessionId)
+        if (!session)
+          throw new AppError('PLAYER_SESSION_MISSING', '播放会话已失效，请重新打开作品。')
+        return session
+      }
+      case 'diagnostics': {
+        const diagnostics: Diagnostics = {
+          electron: process.versions.electron ?? '',
+          chromium: process.versions.chrome ?? '',
+          node: process.versions.node,
+          sqlite: await db.call('sqliteVersion', undefined),
+          packaged: !process.env.ELECTRON_RENDERER_URL,
+          processes: app.getAppMetrics().map((metric) => ({
+            type: metric.type,
+            memoryMB: Math.round(metric.memory.workingSetSize / 1024)
+          }))
+        }
+        return diagnostics
+      }
+
+      case 'downloadStart': {
+        if (!this.downloadRoot()) {
+          const selected = await this.pickDownloadRoot()
+          if (!selected)
+            throw new AppError(
+              'DOWNLOAD_ROOT_MISSING',
+              '尚未设置下载目录，请先选择下载根目录后再下载。'
+            )
+        }
+        const task = await this.downloads.start(input)
+        this.notify()
+        return task
+      }
+      case 'downloadControl': {
+        if ((input.action === 'retry' || input.action === 'resume') && !this.downloadRoot()) {
+          const selected = await this.pickDownloadRoot()
+          if (!selected)
+            throw new AppError(
+              'DOWNLOAD_ROOT_MISSING',
+              '尚未设置下载目录，请先选择下载根目录后再下载。'
+            )
+        }
+        const task = await this.downloads.control(input)
+        this.notify()
+        return task
+      }
+      case 'downloadTasks':
+        return db.call('downloadTasks', undefined)
+      case 'downloadTaskItems':
+        return db.call('downloadTaskItems', { taskId: input.taskId })
+      case 'downloadClearHistory':
+        await db.call('downloadClearTasks', undefined)
+        this.notify()
+        return null
+      case 'downloadQuery':
+        return db.call('downloadQuery', input)
+      case 'downloadItem': {
+        const detail = await db.call('downloadItemDetail', {
+          platform: input.platform,
+          workId: input.workId
+        })
+        if (!detail) throw new AppError('DOWNLOAD_ITEM_MISSING', '下载记录不存在。')
+        return detail
+      }
+      case 'downloadDelete':
+        return this.deleteDownload(input.platform, input.workId)
+      case 'downloadOpenFolder': {
+        const item = await db.call('downloadItem', {
+          platform: input.platform,
+          workId: input.workId
+        })
+        if (!item?.dirPath)
+          throw new AppError('DOWNLOAD_ITEM_MISSING', '该作品没有本地下载目录。')
+        if (!existsSync(item.dirPath))
+          throw new AppError('DOWNLOAD_IO', '下载目录不存在，可能已被移动或删除。')
+        await shell.openPath(item.dirPath)
+        return null
+      }
+      case 'downloadFolders':
+        return db.call('downloadFolders', {
+          ...(input.workId ? { workId: input.workId } : {}),
+          ...(input.platform ? { platform: input.platform } : {})
+        })
+      case 'downloadFolderChange':
+        await db.call('downloadFolderChange', input)
+        this.libraryRevision += 1
+        this.notify()
+        return null
+      case 'downloadAddToFolder': {
+        const result = await db.call('downloadAddToFolder', input)
+        this.libraryRevision += 1
+        this.notify()
+        return result
+      }
+      case 'downloadRemoveFromFolder': {
+        const result = await db.call('downloadRemoveFromFolder', input)
+        this.libraryRevision += 1
+        this.notify()
+        return result
+      }
+      default:
+        throw new AppError('INVALID_COMMAND', '不支持的指令。')
+    }
+  }
+
+  private async withAuthHint<T>(accountId: string, action: () => Promise<T>): Promise<T> {
+    try {
+      return await action()
+    } catch (error) {
+      if (
+        error instanceof AppError &&
+        (error.code === 'AUTH_REQUIRED' || error.code === 'VERIFICATION_REQUIRED')
+      ) {
+        void this.auth.start(accountId, error.code === 'VERIFICATION_REQUIRED' ? 'verification' : 'login')
+      }
+      throw error
+    }
+  }
+
+  private async deleteDownload(platform: string, workId: string): Promise<null> {
+    const db = this.deps.db
+    const active = (await db.call('downloadTasks', undefined)).filter((task) =>
+      ['waiting', 'running', 'paused'].includes(task.status)
+    )
+    for (const task of active) {
+      const items = await db.call('downloadTaskItems', { taskId: task.id })
+      if (
+        items.some(
+          (item) =>
+            item.platform === platform &&
+            item.workId === workId &&
+            (item.status === 'pending' || item.status === 'inflight')
+        )
+      )
+        throw new AppError('DOWNLOAD_BUSY', '该作品仍在下载任务中，请先暂停或停止任务后再删除。')
+    }
+    const removed = await db.call('downloadDeleteItem', { platform, workId })
+    const root = this.downloadRoot()
+    for (const filePath of removed.filePaths) {
+      await fs.unlink(filePath).catch(() => undefined)
+      await fs.unlink(`${filePath}.part`).catch(() => undefined)
+    }
+    if (removed.dirPath && isAbsolute(removed.dirPath) && basename(removed.dirPath) === workId) {
+      const insideRoot = root ? removed.dirPath.startsWith(root + sep) || removed.dirPath === root : false
+      if (insideRoot || !root) {
+        await fs.rm(removed.dirPath, { recursive: true, force: true }).catch(() => undefined)
+        const parent = join(removed.dirPath, '..')
+        try {
+          if (statSync(parent).isDirectory()) await fs.rmdir(parent).catch(() => undefined)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    this.libraryRevision += 1
+    this.notify()
+    return null
+  }
+
+  async shutdown(): Promise<void> {
+    this.collection.cancel()
+    this.favorites.cancel()
+    this.auth.cancel()
+    this.router.release()
+    await this.downloads.shutdown()
+    if (this.changeTimer) clearTimeout(this.changeTimer)
+    await this.deps.db.close().catch(() => undefined)
+  }
+}
