@@ -313,7 +313,7 @@ export function WorkBrowserPage(props: {
       description={props.emptyDescription(isDefault)}
     >
       {props.emptyShowActions !== false && account.remoteId && !unfinished ? (
-        <>
+        <div className="empty-actions">
           <button
             className="btn"
             disabled={busy === 'collect'}
@@ -328,7 +328,7 @@ export function WorkBrowserPage(props: {
           >
             <Play size={14} /> 全量采集
           </button>
-        </>
+        </div>
       ) : null}
     </EmptyState>
   )
