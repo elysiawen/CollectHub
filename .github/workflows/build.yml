@@ -100,7 +100,7 @@ jobs:
             dist/*.blockmap
             dist/latest*.yml
 
-      - name: Upload to GitHub Release
+      - name: Upload installers to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
@@ -111,4 +111,10 @@ jobs:
             dist/*.AppImage
             dist/*.deb
             dist/*.blockmap
+
+      - name: Upload update metadata to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
             dist/latest*.yml
