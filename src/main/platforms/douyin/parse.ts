@@ -109,6 +109,27 @@ function viewerFlag(value: unknown): boolean | null {
   return null
 }
 
+export function parseInteractionState(
+  data: Obj,
+  workId: string
+): { liked: boolean | null; collected: boolean | null; awemeType: string } {
+  const detail = object(data.aweme_detail)
+  if (!Object.keys(detail).length)
+    throw new AppError('INVALID_RESPONSE', '作品详情为空，无法确认当前点赞或收藏状态。')
+  if (numericId(detail.aweme_id) !== workId)
+    throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
+  return {
+    liked: viewerFlag(detail.user_digged),
+    collected: viewerFlag(detail.collect_stat),
+    awemeType: detail.aweme_type == null ? '0' : numericId(detail.aweme_type)
+  }
+}
+
+export function parseWriteResult(data: Obj): void {
+  if (String(data.status_code) !== '0')
+    throw new AppError('WRITE_UNCONFIRMED', '平台未返回明确的成功确认。')
+}
+
 function commentAttachments(row: Obj): CommentMediaSource[][] {
   const imageList = Array.isArray(row.image_list) ? row.image_list.slice(0, 9) : []
   const stickers = [

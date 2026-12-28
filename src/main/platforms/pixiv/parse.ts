@@ -324,6 +324,7 @@ export interface PixivIllust {
   tags: string[]
   stats: WorkStats
   bookmarked: boolean | null
+  bookmarkId: string | null
   pages: PixivIllustPage[]
   ugoira: PixivUgoira | null
   sourceUrl: string
@@ -410,12 +411,18 @@ export function parsePixivIllust(
   const userId = text(raw.userId ?? raw.user_id)
   const nickname = text(raw.userName ?? raw.user_name).trim() || 'Pixiv 画师'
   const bookmarkData = object(raw.bookmarkData)
+  const bookmarkId =
+    typeof bookmarkData.id === 'string'
+      ? bookmarkData.id.trim()
+      : typeof bookmarkData.id === 'number' &&
+          Number.isSafeInteger(bookmarkData.id) &&
+          bookmarkData.id > 0
+        ? String(bookmarkData.id)
+        : ''
+  const validBookmarkId = /^[1-9]\d{0,29}$/.test(bookmarkId) ? bookmarkId : null
+  const explicitBookmarked = boolOrNull(raw.isBookmarked)
   const bookmarked =
-    raw.isBookmarked !== undefined
-      ? boolOrNull(raw.isBookmarked)
-      : bookmarkData.id
-        ? true
-        : null
+    explicitBookmarked !== null ? explicitBookmarked : validBookmarkId ? true : null
   return {
     id,
     title: text(raw.illustTitle ?? raw.title).slice(0, 20_000),
@@ -440,6 +447,7 @@ export function parsePixivIllust(
       shareCount: 0
     },
     bookmarked,
+    bookmarkId: validBookmarkId,
     pages: parsePages(raw, urls, pagesBody, ugoira),
     ugoira,
     sourceUrl: `https://www.pixiv.net/artworks/${id}`

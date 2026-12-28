@@ -22,6 +22,7 @@ import {
   parsePixivCommentReplies,
   parsePixivCommentRoots,
   parsePixivCursor,
+  parsePixivEnvelope,
   parsePixivIdentity,
   parsePixivIllust
 } from './parse'
@@ -207,13 +208,17 @@ export class PixivAdapter implements PlatformAdapter {
     return this.fetchBookmarks(accountId, remoteId, tag, cursor)
   }
 
-  private async loadIllust(accountId: string, workId: string) {
+  private async loadIllustDetail(accountId: string, workId: string): Promise<unknown> {
     if (!/^\d{1,20}$/.test(workId))
       throw new AppError('WORK_UNAVAILABLE', 'Pixiv 作品标识无效，可能作品已不可访问。')
-    const detailJson = await this.json(
+    return this.json(
       accountId,
       `/ajax/illust/${encodeURIComponent(workId)}?full=1&lang=zh`
     )
+  }
+
+  private async loadIllust(accountId: string, workId: string) {
+    const detailJson = await this.loadIllustDetail(accountId, workId)
     const root = detailJson as Record<string, any>
     const type = Number(root?.body?.illustType)
     let pagesJson: unknown = null
@@ -243,6 +248,28 @@ export class PixivAdapter implements PlatformAdapter {
   async fetchMedia(accountId: string, workId: string): Promise<MediaDetail> {
     const illust = await this.loadIllust(accountId, workId)
     return buildPixivMedia(illust, this.id)
+  }
+
+  async unfavorite(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    const illust = parsePixivIllust(
+      await this.loadIllustDetail(accountId, workId),
+      null,
+      null,
+      workId
+    )
+    if (illust.bookmarked === null)
+      throw new AppError('INVALID_RESPONSE', 'Pixiv 未返回明确的收藏状态，请在 Pixiv 页面核对。')
+    if (!illust.bookmarked) return { changed: false }
+    if (!illust.bookmarkId)
+      throw new AppError('INVALID_RESPONSE', 'Pixiv 未返回收藏记录标识，无法取消收藏。')
+    const result = await this.engine.fetchAjax(accountId, '/ajax/illusts/bookmarks/delete', {
+      method: 'POST',
+      form: { bookmark_id: illust.bookmarkId }
+    })
+    if (result.json === null)
+      throw new AppError('INVALID_RESPONSE', 'Pixiv 接口没有返回有效数据。')
+    parsePixivEnvelope(result.json)
+    return { changed: true }
   }
 
   async fetchComments(

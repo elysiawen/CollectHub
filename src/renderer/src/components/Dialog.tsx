@@ -6,6 +6,7 @@ interface DialogCommonProps {
   onClose: () => void
   wide?: boolean
   busy?: boolean
+  zIndex?: number
 }
 
 interface CustomDialogProps extends DialogCommonProps {
@@ -114,6 +115,7 @@ export function Dialog(props: DialogProps) {
   return createPortal(
     <div
       className="modal-backdrop"
+      style={props.zIndex == null ? undefined : { zIndex: props.zIndex }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) requestClose()
       }}

@@ -179,6 +179,8 @@ export interface Inputs {
     traversedCursors?: string[]
   }
   favoriteFolders: { accountId: string }
+  accountItemRemove: { accountId: string; platform: string; workId: string }
+  savedItemRemove: { accountId: string; platform: string; workId: string }
 
   query: Query
   matchingWorks: Filter
@@ -318,6 +320,8 @@ export interface Replies {
   favoritesAbort: null
   favoritesSavePage: FavoritesTask
   favoriteFolders: FavoriteFolder[]
+  accountItemRemove: { removed: number }
+  savedItemRemove: { removed: number }
 
   query: LibraryPage
   matchingWorks: Work[]

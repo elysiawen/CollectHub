@@ -140,6 +140,18 @@ export class PlatformRouter implements PlatformAdapter {
     return this.adapterFor(accountId).fetchMedia(accountId, workId)
   }
 
+  unlike(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    const adapter = this.adapterFor(accountId)
+    if (!adapter.unlike) throw new AppError('INVALID_COMMAND', '当前平台暂不支持取消喜欢。')
+    return adapter.unlike(accountId, workId)
+  }
+
+  unfavorite(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    const adapter = this.adapterFor(accountId)
+    if (!adapter.unfavorite) throw new AppError('INVALID_COMMAND', '当前平台暂不支持取消收藏。')
+    return adapter.unfavorite(accountId, workId)
+  }
+
   fetchComments(
     accountId: string,
     workId: string,

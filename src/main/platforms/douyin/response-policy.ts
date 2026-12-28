@@ -51,7 +51,11 @@ export function assertBusinessResponse(data: Payload, context: ResponseContext =
       '平台要求人工验证，请在抖音窗口完成后继续。',
       'envelope.verification'
     )
-  if (code === '2053' && context.workId && contentRead(context.operation))
+  if (
+    code === '2053' &&
+    context.workId &&
+    (contentRead(context.operation) || context.operation === 'favoriteRemove')
+  )
     throw new AppError('CONTENT_UNAVAILABLE', '平台明确返回此作品当前不可访问。', 'envelope.business_code')
   if (riskCodes.has(code ?? '') && context.operation !== 'self')
     throw new AppError(

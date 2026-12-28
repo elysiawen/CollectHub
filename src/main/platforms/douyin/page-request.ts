@@ -7,6 +7,8 @@ export type Operation =
   | 'folderItems'
   | 'comments'
   | 'commentReplies'
+  | 'unlike'
+  | 'favoriteRemove'
 
 export interface PageRequest {
   id: string
@@ -26,14 +28,18 @@ async function requestInPage(request: PageRequest) {
     commentReplies: '/aweme/v1/web/comment/list/reply/',
     favorites: '/aweme/v1/web/aweme/listcollection/',
     folders: '/aweme/v1/web/collects/list/',
-    folderItems: '/aweme/v1/web/collects/video/list/'
+    folderItems: '/aweme/v1/web/collects/video/list/',
+    unlike: '/aweme/v1/web/commit/item/digg/',
+    favoriteRemove: '/aweme/v1/web/aweme/collect/'
   }
   const scope = globalThis as typeof globalThis & { __collecthubRequests?: Map<string, AbortController> }
   const controllers = (scope.__collecthubRequests ??= new Map())
   const controller = new AbortController()
   controllers.set(request.id, controller)
   const timer = setTimeout(() => controller.abort(), request.timeout)
-  const form = request.operation === 'favorites'
+  const digg = request.operation === 'unlike'
+  const form =
+    digg || request.operation === 'favorites' || request.operation === 'favoriteRemove'
   const params = new URLSearchParams({
     device_platform: 'webapp',
     aid: '6383',
@@ -114,12 +120,24 @@ async function requestInPage(request: PageRequest) {
         ...(request.operation === 'favorites' ? { 'x-secsdk-csrf-token': 'DOWNGRADE' } : {}),
         ...(form ? { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' } : {})
       },
-      body: form
+      body: digg
         ? new URLSearchParams({
-            cursor: request.parameters.cursor ?? '0',
-            count: request.parameters.count ?? '20'
+            aweme_id: request.parameters.aweme_id ?? '',
+            item_type: '0',
+            type: '0'
           }).toString()
-        : undefined
+        : request.operation === 'favoriteRemove'
+          ? new URLSearchParams({
+              aweme_id: request.parameters.aweme_id ?? '',
+              action: '0',
+              aweme_type: request.parameters.aweme_type ?? '0'
+            }).toString()
+          : form
+            ? new URLSearchParams({
+                cursor: request.parameters.cursor ?? '0',
+                count: request.parameters.count ?? '20'
+              }).toString()
+            : undefined
     })
     const length = Number(response.headers.get('content-length') ?? 0)
     if (length > 16 * 1024 * 1024) return { id: request.id, error: 'TOO_LARGE' }

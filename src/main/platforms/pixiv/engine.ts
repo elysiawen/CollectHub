@@ -131,6 +131,11 @@ export interface PixivAjaxResult {
   text: string
 }
 
+export interface PixivAjaxOptions {
+  method?: 'GET' | 'POST'
+  form?: Record<string, string>
+}
+
 export class PixivEngine {
   private readonly states = new Map<string, AccountEngine>()
   private attention: ((event: AttentionEvent) => void) | null = null
@@ -571,13 +576,43 @@ export class PixivEngine {
     if (notify) this.changed()
   }
 
-  private async pageFetch(win: BrowserWindow, path: string): Promise<PixivAjaxResult> {
+  private async pageFetch(
+    win: BrowserWindow,
+    path: string,
+    options: PixivAjaxOptions = {}
+  ): Promise<PixivAjaxResult> {
+    const method = options.method ?? 'GET'
+    const form = options.form ?? null
     const script = `(async () => {
       try {
+        const method = ${JSON.stringify(method)};
+        const form = ${JSON.stringify(form)};
+        const csrfToken = (() => {
+          try {
+            const next = window.__NEXT_DATA__;
+            const props = (next && next.props && next.props.pageProps) || {};
+            let state = props.serverSerializedPreloadedState;
+            if (typeof state === 'string') state = JSON.parse(state);
+            const token = state && state.api && state.api.token;
+            return typeof token === 'string' ? token : '';
+          } catch {
+            return '';
+          }
+        })();
+        if (method !== 'GET' && !csrfToken) {
+          return { status: 0, url: '', text: '', error: 'CSRF_TOKEN_MISSING' };
+        }
+        const headers = { Accept: 'application/json, text/plain, */*' };
+        if (method !== 'GET') {
+          headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+          headers['x-csrf-token'] = csrfToken;
+        }
         const response = await fetch(${JSON.stringify(path)}, {
           credentials: 'include',
           cache: 'no-store',
-          headers: { Accept: 'application/json, text/plain, */*' }
+          method,
+          headers,
+          ...(method !== 'GET' ? { body: new URLSearchParams(form || {}).toString() } : {})
         });
         const text = await response.text();
         return { status: response.status, url: response.url || '', text };
@@ -589,6 +624,8 @@ export class PixivEngine {
     const status = typeof raw?.status === 'number' ? raw.status : 0
     const url = typeof raw?.url === 'string' ? raw.url : ''
     const bodyText = typeof raw?.text === 'string' ? raw.text : ''
+    if (status === 0 && raw?.error === 'CSRF_TOKEN_MISSING')
+      throw new AppError('AUTH_REQUIRED', 'Pixiv 页面缺少写操作校验信息，请刷新 Pixiv 窗口后重试。')
     if (status === 0)
       throw new AppError('NETWORK_ERROR', '无法连接 Pixiv，请检查网络或代理后重试。')
     if (status === 401 || status === 403)
@@ -612,7 +649,11 @@ export class PixivEngine {
     return { status, url, json, text: bodyText }
   }
 
-  async fetchAjax(accountId: string, path: string): Promise<PixivAjaxResult> {
+  async fetchAjax(
+    accountId: string,
+    path: string,
+    options: PixivAjaxOptions = {}
+  ): Promise<PixivAjaxResult> {
     if (!path.startsWith('/') || path.startsWith('//'))
       throw new AppError('INVALID_INPUT', '无效的 Pixiv 接口地址。')
     const state = this.stateFor(accountId)
@@ -621,7 +662,7 @@ export class PixivEngine {
       try {
         const win = await this.ensurePixivPage(state)
         this.checkCancelled(state)
-        const result = await this.pageFetch(win, path)
+        const result = await this.pageFetch(win, path, options)
         this.checkCancelled(state)
         return result
       } finally {

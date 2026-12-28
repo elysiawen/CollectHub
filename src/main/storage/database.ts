@@ -1212,6 +1212,35 @@ export class Store {
     }))
   }
 
+  accountItemRemove(input: {
+    accountId: string
+    platform: string
+    workId: string
+  }): { removed: number } {
+    if (this.mode !== 'online') throw new AppError('INVALID_COMMAND', '仅在线库支持修改喜欢列表。')
+    const result = this.db
+      .prepare('DELETE FROM account_items WHERE accountId=? AND platform=? AND workId=?')
+      .run(input.accountId, input.platform, input.workId)
+    return { removed: Number(result.changes) }
+  }
+
+  savedItemRemove(input: {
+    accountId: string
+    platform: string
+    workId: string
+  }): { removed: number } {
+    if (this.mode !== 'online') throw new AppError('INVALID_COMMAND', '仅在线库支持修改收藏列表。')
+    return this.tx(() => {
+      const members = this.db
+        .prepare('DELETE FROM saved_members WHERE accountId=? AND platform=? AND workId=?')
+        .run(input.accountId, input.platform, input.workId)
+      const items = this.db
+        .prepare('DELETE FROM saved_items WHERE accountId=? AND platform=? AND workId=?')
+        .run(input.accountId, input.platform, input.workId)
+      return { removed: Number(members.changes) + Number(items.changes) }
+    })
+  }
+
   // --------------------------------------------------------------- queries
 
   private buildWorkScope(input: Filter): {
@@ -1653,6 +1682,10 @@ export class Store {
         return this.favoritesSavePage(input)
       case 'favoriteFolders':
         return this.favoriteFolders(input.accountId)
+      case 'accountItemRemove':
+        return this.accountItemRemove(input)
+      case 'savedItemRemove':
+        return this.savedItemRemove(input)
 
       case 'query':
         return this.query(input)

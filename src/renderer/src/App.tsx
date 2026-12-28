@@ -333,7 +333,8 @@ export function App() {
           author: entry.author,
           coverUrl: entry.coverUrl,
           accountId: entry.accountId,
-          local: !entry.accountId
+          local: !entry.accountId,
+          ...(entry.interaction ? { interaction: entry.interaction } : {})
         })),
         startIndex: index
       })

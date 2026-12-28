@@ -109,6 +109,8 @@ export interface PlatformAdapter {
   fetchFoldersPage(accountId: string, cursor: string): Promise<FoldersPageResult>
   fetchFolderItemsPage(accountId: string, folderId: string, cursor: string): Promise<FavoritesPageResult>
   fetchMedia(accountId: string, workId: string): Promise<MediaDetail>
+  unlike?(accountId: string, workId: string): Promise<{ changed: boolean }>
+  unfavorite?(accountId: string, workId: string): Promise<{ changed: boolean }>
   fetchComments(
     accountId: string,
     workId: string,

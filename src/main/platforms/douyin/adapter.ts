@@ -20,8 +20,10 @@ import {
   parseFavoriteFolders,
   parseFavoritesPage,
   parseIdentity,
+  parseInteractionState,
   parseLikedPage,
   parseMedia,
+  parseWriteResult,
   parseWorkMeta
 } from './parse'
 import {
@@ -159,6 +161,41 @@ export class DouyinAdapter implements PlatformAdapter {
     if (media.work.id !== workId)
       throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
     return media
+  }
+
+  private async interactionState(
+    accountId: string,
+    workId: string
+  ): Promise<ReturnType<typeof parseInteractionState>> {
+    const data = await this.engine.request(accountId, 'detail', {
+      aweme_id: workId,
+      publish_video_strategy_type: '2',
+      pc_client_type: '1'
+    })
+    return parseInteractionState(data, workId)
+  }
+
+  async unlike(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    const state = await this.interactionState(accountId, workId)
+    if (state.liked === null)
+      throw new AppError('INVALID_RESPONSE', '平台未返回明确的当前点赞状态，请在抖音原页核对。')
+    if (!state.liked) return { changed: false }
+    const result = await this.engine.request(accountId, 'unlike', { aweme_id: workId })
+    parseWriteResult(result)
+    return { changed: true }
+  }
+
+  async unfavorite(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    const state = await this.interactionState(accountId, workId)
+    if (state.collected === null)
+      throw new AppError('INVALID_RESPONSE', '平台未返回明确的当前收藏状态，请在抖音原页核对。')
+    if (!state.collected) return { changed: false }
+    const result = await this.engine.request(accountId, 'favoriteRemove', {
+      aweme_id: workId,
+      aweme_type: state.awemeType
+    })
+    parseWriteResult(result)
+    return { changed: true }
   }
 
   async fetchComments(

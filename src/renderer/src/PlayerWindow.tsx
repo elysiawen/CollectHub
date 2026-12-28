@@ -47,6 +47,7 @@ export function PlayerWindow() {
           author: entry.author,
           coverUrl: entry.coverUrl,
           accountId: entry.accountId,
+          ...(entry.interaction ? { interaction: entry.interaction } : {}),
           ...(entry.local || !entry.accountId ? { local: true } : {})
         }))
         setSession({

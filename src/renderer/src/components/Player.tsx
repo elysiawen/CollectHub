@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
+  BookmarkX,
   ChevronLeft,
   ChevronRight,
   Copy,
   EyeOff,
   Heart,
+  HeartOff,
   Info,
   ListVideo,
   Loader2,
@@ -39,6 +41,7 @@ import {
 import { platformLabel } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
 import { patchPlaybackPreferences } from '../uiPrefs'
+import { Dialog } from './Dialog'
 import {
   fileKindLabel,
   formatBytes,
@@ -61,6 +64,7 @@ export interface QueueEntry {
   accountId: string | null
   local?: boolean
   detail?: DownloadItemDetail
+  interaction?: 'unlike' | 'unfavorite'
 }
 
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
@@ -428,6 +432,16 @@ export function Player(props: {
   const [loadedImage, setLoadedImage] = useState<string | null>(null)
   const [failedImage, setFailedImage] = useState<string | null>(null)
   const [imageReloadKey, setImageReloadKey] = useState(0)
+  const [interactConfirm, setInteractConfirm] = useState<{
+    action: 'unlike' | 'unfavorite'
+    accountId: string
+    workId: string
+    platform: string
+    title: string
+    key: string
+  } | null>(null)
+  const [interacting, setInteracting] = useState(false)
+  const [interactionDone, setInteractionDone] = useState<Set<string>>(() => new Set())
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const hudTimerRef = useRef<number | null>(null)
@@ -442,6 +456,9 @@ export function Player(props: {
   const pendingVolumeRef = useRef<number | null>(null)
 
   const currentEntry = entries[order[cursor] ?? -1] ?? null
+  const currentInteractionKey = currentEntry
+    ? `${currentEntry.accountId ?? ''}:${currentEntry.platform}:${currentEntry.workId}`
+    : ''
   const currentImage = track?.images[slideIndex]
   const imageKey = currentImage?.url ? `${currentImage.url}|${imageReloadKey}` : ''
   const currentImageFailed = !!imageKey && failedImage === imageKey
@@ -635,6 +652,40 @@ export function Player(props: {
     setOrder([currentOriginal, ...rest])
     setCursor(0)
     setShuffleOn(true)
+  }
+
+  const confirmInteraction = async () => {
+    const target = interactConfirm
+    if (!target || interacting) return
+    setInteracting(true)
+    try {
+      const result =
+        target.action === 'unlike'
+          ? await call('unlikeWork', {
+              accountId: target.accountId,
+              workId: target.workId
+            })
+          : await call('unfavoriteWork', {
+              accountId: target.accountId,
+              workId: target.workId
+            })
+      setInteractionDone((previous) => new Set(previous).add(target.key))
+      setInteractConfirm(null)
+      notify(
+        result.changed
+          ? target.action === 'unlike'
+            ? '已取消喜欢。'
+            : '已取消收藏。'
+          : target.action === 'unlike'
+            ? '该作品当前未点赞，已同步本地记录。'
+            : '该作品当前未收藏，已同步本地记录。',
+        'success'
+      )
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    } finally {
+      setInteracting(false)
+    }
   }
 
   const handleAction = (action: ShortcutAction) => {
@@ -1187,6 +1238,36 @@ export function Player(props: {
             </div>
           </div>
           <div className="player-top-actions">
+            {currentEntry?.interaction &&
+            currentEntry.accountId &&
+            (currentEntry.platform === 'douyin' ||
+              (currentEntry.platform === 'pixiv' &&
+                currentEntry.interaction === 'unfavorite')) &&
+            !interactionDone.has(currentInteractionKey) ? (
+              <button
+                className="icon-btn"
+                title={currentEntry.interaction === 'unlike' ? '取消喜欢' : '取消收藏'}
+                onClick={() => {
+                  const action = currentEntry.interaction
+                  const accountId = currentEntry.accountId
+                  if (!action || !accountId) return
+                  setInteractConfirm({
+                    action,
+                    accountId,
+                    workId: currentEntry.workId,
+                    platform: currentEntry.platform,
+                    title: currentEntry.title || track.title || '未命名作品',
+                    key: currentInteractionKey
+                  })
+                }}
+              >
+                {currentEntry.interaction === 'unlike' ? (
+                  <HeartOff size={16} />
+                ) : (
+                  <BookmarkX size={16} />
+                )}
+              </button>
+            ) : null}
             <button
               className={`icon-btn ${sidePanel === 'info' ? 'active' : ''}`}
               title="作品信息"
@@ -1600,6 +1681,23 @@ export function Player(props: {
             </div>
           </div>
         </aside>
+      ) : null}
+
+      {interactConfirm ? (
+        <Dialog
+          variant="confirm"
+          title={interactConfirm.action === 'unlike' ? '取消喜欢' : '取消收藏'}
+          danger
+          confirmLabel={interactConfirm.action === 'unlike' ? '取消喜欢' : '取消收藏'}
+          busy={interacting}
+          zIndex={110}
+          onConfirm={() => void confirmInteraction()}
+          onClose={() => setInteractConfirm(null)}
+        >
+          {interactConfirm.action === 'unlike'
+            ? `将在抖音中取消喜欢「${interactConfirm.title}」。本地只会从喜欢列表移除，不会删除已下载文件。`
+            : `将在${interactConfirm.platform === 'pixiv' ? 'Pixiv' : '抖音'}中取消收藏「${interactConfirm.title}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
+        </Dialog>
       ) : null}
     </div>
   )

@@ -427,6 +427,10 @@ export class Application {
         return this.favorites.control(input.accountId, input.taskId, input.action)
       case 'favoriteFolders':
         return db.call('favoriteFolders', { accountId: input.accountId })
+      case 'unlikeWork':
+        return this.interactWithWork(input.accountId, input.workId, 'unlike')
+      case 'unfavoriteWork':
+        return this.interactWithWork(input.accountId, input.workId, 'unfavorite')
 
       case 'media': {
         await db.call('account', { accountId: input.accountId })
@@ -701,6 +705,51 @@ export class Application {
       }
       throw error
     }
+  }
+
+  private async interactWithWork(
+    accountId: string,
+    workId: string,
+    action: 'unlike' | 'unfavorite'
+  ): Promise<{ changed: boolean }> {
+    const db = this.deps.db
+    const account = await db.call('account', { accountId })
+    if (account.platform === 'pixiv' && action === 'unlike')
+      throw new AppError('INVALID_COMMAND', 'Pixiv 暂不支持取消喜欢。')
+    if (account.platform !== 'douyin' && account.platform !== 'pixiv')
+      throw new AppError('INVALID_COMMAND', '当前平台暂不支持此操作。')
+    if (!account.remoteId)
+      throw new AppError(
+        'AUTH_REQUIRED',
+        account.platform === 'pixiv'
+          ? '请先登录并核验该 Pixiv 账号。'
+          : '请先登录并核验该抖音账号。'
+      )
+    const result = await this.withAuthHint(accountId, async () => {
+      const identity = await this.router.fetchIdentity(accountId)
+      if (identity.remoteId !== account.remoteId)
+        throw new AppError('IDENTITY_MISMATCH', '当前登录身份与所选账号不一致，请重新登录该账号。')
+      return action === 'unlike'
+        ? this.router.unlike(accountId, workId)
+        : this.router.unfavorite(accountId, workId)
+    })
+    const removed =
+      action === 'unlike'
+        ? await db.call('accountItemRemove', {
+            accountId,
+            platform: account.platform,
+            workId
+          })
+        : await db.call('savedItemRemove', {
+            accountId,
+            platform: account.platform,
+            workId
+          })
+    if (removed.removed > 0) {
+      this.libraryRevision += 1
+      this.notify(true)
+    }
+    return result
   }
 
   private async deleteDownload(platform: string, workId: string): Promise<null> {

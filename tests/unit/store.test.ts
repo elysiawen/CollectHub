@@ -107,17 +107,17 @@ function makeWork(id: string, title: string, publishedAt: number): Work {
   }
 }
 
-function setupAccount(store: TestStore): string {
+function setupAccount(store: TestStore, remoteId = REMOTE_ID): string {
   const accountId = randomUUID()
   store.call('createAccount', { id: accountId, platform: 'douyin', name: '主号', now: Date.now() })
   const bound = store.call('bindAccount', {
     accountId,
-    remoteId: REMOTE_ID,
+    remoteId,
     nickname: '测试昵称',
     avatarUrl: null,
     verifiedAt: Date.now()
   }) as Account
-  expect(bound.remoteId).toBe(REMOTE_ID)
+  expect(bound.remoteId).toBe(remoteId)
   return accountId
 }
 
@@ -602,6 +602,202 @@ describe('Store favorites and folders', () => {
       queryInput({ scope: 'favorites', accountId, sort: 'collected' })
     ) as LibraryPage
     expect(all.total).toBe(4)
+  })
+})
+
+describe('Store interaction removals', () => {
+  it('removes one like only from the selected account and keeps favorites intact', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const otherAccountId = setupAccount(store, 'MS4wLjABAAAA_otheruser')
+    const taskId = randomUUID()
+    const otherTaskId = randomUUID()
+    const favoritesTaskId = randomUUID()
+
+    store.call('collectionCreate', { accountId, id: taskId, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId,
+      taskId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('301', '喜欢一', 1700000000), makeWork('302', '喜欢二', 1700000100)],
+      cursor: '0',
+      hasMore: false
+    })
+    store.call('collectionCreate', {
+      accountId: otherAccountId,
+      id: otherTaskId,
+      mode: 'full'
+    })
+    store.call('saveCollectionPage', {
+      accountId: otherAccountId,
+      taskId: otherTaskId,
+      remoteId: 'MS4wLjABAAAA_otheruser',
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('301', '喜欢一', 1700000000)],
+      cursor: '0',
+      hasMore: false
+    })
+    store.call('favoritesCreate', { accountId, id: favoritesTaskId })
+    store.call('favoritesSavePage', {
+      accountId,
+      taskId: favoritesTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'all',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('301', '喜欢一', 1700000000)]
+    })
+
+    expect(
+      store.call('accountItemRemove', { accountId, platform: 'douyin', workId: '301' })
+    ).toEqual({ removed: 1 })
+    expect(
+      store.call('accountItemRemove', { accountId, platform: 'douyin', workId: '301' })
+    ).toEqual({ removed: 0 })
+
+    const likes = store.call(
+      'query',
+      queryInput({ scope: 'likes', accountId, sort: 'liked' })
+    ) as LibraryPage
+    expect(likes.items.map((work) => work.id)).toEqual(['302'])
+    const otherLikes = store.call(
+      'query',
+      queryInput({ scope: 'likes', accountId: otherAccountId })
+    ) as LibraryPage
+    expect(otherLikes.items.map((work) => work.id)).toEqual(['301'])
+    const favorites = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId })
+    ) as LibraryPage
+    expect(favorites.items.map((work) => work.id)).toEqual(['301'])
+  })
+
+  it('removes one favorite from every folder and keeps other accounts and likes intact', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const otherAccountId = setupAccount(store, 'MS4wLjABAAAA_otheruser')
+    const likesTaskId = randomUUID()
+    const favoritesTaskId = randomUUID()
+    const otherFavoritesTaskId = randomUUID()
+
+    store.call('collectionCreate', { accountId, id: likesTaskId, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId,
+      taskId: likesTaskId,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('401', '作品一', 1700000000)],
+      cursor: '0',
+      hasMore: false
+    })
+    store.call('favoritesCreate', { accountId, id: favoritesTaskId })
+    store.call('favoritesSavePage', {
+      accountId,
+      taskId: favoritesTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'all',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('401', '作品一', 1700000000), makeWork('402', '作品二', 1700000100)]
+    })
+    store.call('favoritesSavePage', {
+      accountId,
+      taskId: favoritesTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'folders',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      folders: [
+        { id: '55', title: '壁纸', remoteCount: 2, coverUrl: null },
+        { id: '66', title: '音乐', remoteCount: 1, coverUrl: null }
+      ]
+    })
+    store.call('favoritesSavePage', {
+      accountId,
+      taskId: favoritesTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'folder',
+      folderId: '55',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('401', '作品一', 1700000000), makeWork('402', '作品二', 1700000100)]
+    })
+    store.call('favoritesSavePage', {
+      accountId,
+      taskId: favoritesTaskId,
+      remoteId: REMOTE_ID,
+      stage: 'folder',
+      folderId: '66',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('401', '作品一', 1700000000)]
+    })
+    store.call('favoritesCreate', { accountId: otherAccountId, id: otherFavoritesTaskId })
+    store.call('favoritesSavePage', {
+      accountId: otherAccountId,
+      taskId: otherFavoritesTaskId,
+      remoteId: 'MS4wLjABAAAA_otheruser',
+      stage: 'all',
+      folderId: null,
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      cursor: '0',
+      hasMore: false,
+      items: [makeWork('401', '作品一', 1700000000)]
+    })
+
+    expect(
+      store.call('savedItemRemove', { accountId, platform: 'douyin', workId: '401' })
+    ).toEqual({ removed: 3 })
+    expect(
+      store.call('savedItemRemove', { accountId, platform: 'douyin', workId: '401' })
+    ).toEqual({ removed: 0 })
+
+    const favorites = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId })
+    ) as LibraryPage
+    expect(favorites.items.map((work) => work.id)).toEqual(['402'])
+    const wallpaper = store.call(
+      'query',
+      queryInput({ scope: 'folder', accountId, folderId: '55' })
+    ) as LibraryPage
+    expect(wallpaper.items.map((work) => work.id)).toEqual(['402'])
+    const music = store.call(
+      'query',
+      queryInput({ scope: 'folder', accountId, folderId: '66' })
+    ) as LibraryPage
+    expect(music.items).toEqual([])
+    const otherFavorites = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId: otherAccountId })
+    ) as LibraryPage
+    expect(otherFavorites.items.map((work) => work.id)).toEqual(['401'])
+    const likes = store.call(
+      'query',
+      queryInput({ scope: 'likes', accountId })
+    ) as LibraryPage
+    expect(likes.items.map((work) => work.id)).toEqual(['401'])
   })
 })
 

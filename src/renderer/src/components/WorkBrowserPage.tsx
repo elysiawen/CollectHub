@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Download, Play, Plus, Shuffle } from 'lucide-react'
+import { BookmarkX, Download, HeartOff, Play, Plus, Shuffle } from 'lucide-react'
 import {
   platformLabel,
   type Account,
@@ -9,6 +9,7 @@ import {
 } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
 import { ContextMenu } from './ContextMenu'
+import { Dialog } from './Dialog'
 import { defaultFilters, filtersToQuery, isDefaultFilters, type Filters } from './FilterBar'
 import {
   AccountEmptyPage,
@@ -29,14 +30,19 @@ import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 60
 
-function entryOf(work: Work, accountId: string): QueueEntry {
+function entryOf(
+  work: Work,
+  accountId: string,
+  interaction: 'unlike' | 'unfavorite'
+): QueueEntry {
   return {
     platform: work.platform,
     workId: work.id,
     title: work.title,
     author: work.author,
     coverUrl: work.coverUrl,
-    accountId
+    accountId,
+    interaction
   }
 }
 
@@ -90,9 +96,17 @@ export function WorkBrowserPage(props: {
   const [multiSelect, setMultiSelect] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; work: Work } | null>(null)
+  const [interactConfirm, setInteractConfirm] = useState<{
+    work: Work
+    action: 'unlike' | 'unfavorite'
+  } | null>(null)
   const pageRef = useRef<HTMLDivElement>(null)
   const filterKey = useMemo(() => JSON.stringify(filtersToQuery(filters)), [filters])
   const identityKey = `${accountId ?? ''}|${scopeKey}|${filterKey}|${offset}`
+  const interactionAction = props.scope === 'likes' ? 'unlike' : 'unfavorite'
+  const canInteract =
+    account?.platform === 'douyin' ||
+    (account?.platform === 'pixiv' && interactionAction === 'unfavorite')
   const scopeFields =
     props.scope === 'folder' && props.folderId
       ? { scope: 'folder' as const, folderId: props.folderId }
@@ -249,6 +263,27 @@ export function WorkBrowserPage(props: {
     })
   }
 
+  const interact = (work: Work, action: 'unlike' | 'unfavorite') => {
+    if (!account) return
+    void run(action, async () => {
+      const result =
+        action === 'unlike'
+          ? await call('unlikeWork', { accountId: account.id, workId: work.id })
+          : await call('unfavoriteWork', { accountId: account.id, workId: work.id })
+      setInteractConfirm(null)
+      notify(
+        result.changed
+          ? action === 'unlike'
+            ? '已取消喜欢。'
+            : '已取消收藏。'
+          : action === 'unlike'
+            ? '该作品当前未点赞，已同步本地记录。'
+            : '该作品当前未收藏，已同步本地记录。',
+        'success'
+      )
+    })
+  }
+
   const shufflePlay = () => {
     if (!account) return
     void run('play', async () => {
@@ -268,7 +303,7 @@ export function WorkBrowserPage(props: {
         shuffled[index] = shuffled[swap]!
         shuffled[swap] = a
       }
-      onPlay(shuffled.map((work) => entryOf(work, account.id)), 0)
+      onPlay(shuffled.map((work) => entryOf(work, account.id, interactionAction)), 0)
     })
   }
 
@@ -283,7 +318,7 @@ export function WorkBrowserPage(props: {
       const index = works.findIndex((item) => item.id === work.id)
       const queue = index >= 0 ? works : (visibleData?.items ?? [work])
       onPlay(
-        queue.map((item) => entryOf(item, account.id)),
+        queue.map((item) => entryOf(item, account.id, interactionAction)),
         Math.max(0, index)
       )
     } catch (error) {
@@ -465,7 +500,12 @@ export function WorkBrowserPage(props: {
       ) : null}
 
       {menu ? (
-        <ContextMenu x={menu.x} y={menu.y} height={56} onClose={() => setMenu(null)}>
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          height={canInteract ? 100 : 56}
+          onClose={() => setMenu(null)}
+        >
           <button
             className="context-item"
             disabled={busy === 'download-one'}
@@ -477,7 +517,37 @@ export function WorkBrowserPage(props: {
           >
             <Download size={14} /> 下载
           </button>
+          {canInteract ? (
+            <button
+              className="context-item"
+              disabled={busy === interactionAction}
+              onClick={() => {
+                const work = menu.work
+                setMenu(null)
+                setInteractConfirm({ work, action: interactionAction })
+              }}
+            >
+              {interactionAction === 'unlike' ? <HeartOff size={14} /> : <BookmarkX size={14} />}
+              {interactionAction === 'unlike' ? '取消喜欢' : '取消收藏'}
+            </button>
+          ) : null}
         </ContextMenu>
+      ) : null}
+
+      {interactConfirm ? (
+        <Dialog
+          variant="confirm"
+          title={interactConfirm.action === 'unlike' ? '取消喜欢' : '取消收藏'}
+          danger
+          confirmLabel={interactConfirm.action === 'unlike' ? '取消喜欢' : '取消收藏'}
+          busy={busy === interactConfirm.action}
+          onConfirm={() => interact(interactConfirm.work, interactConfirm.action)}
+          onClose={() => setInteractConfirm(null)}
+        >
+          {interactConfirm.action === 'unlike'
+            ? `将在抖音中取消喜欢「${interactConfirm.work.title || interactConfirm.work.id}」。本地只会从喜欢列表移除，不会删除已下载文件。`
+            : `将在${account?.platform === 'pixiv' ? 'Pixiv' : '抖音'}中取消收藏「${interactConfirm.work.title || interactConfirm.work.id}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
+        </Dialog>
       ) : null}
     </div>
   )

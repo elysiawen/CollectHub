@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DownloadContentPreferences } from '../../src/shared/preferences'
 import { AppError } from '../../src/main/errors'
+import { PixivAdapter } from '../../src/main/platforms/pixiv/adapter'
 import {
   buildPixivDownloadPlan,
   buildPixivMedia,
@@ -44,6 +45,7 @@ const detailEnvelope = {
     likeCount: 7,
     commentCount: 3,
     isBookmarked: true,
+    bookmarkData: { id: '987654' },
     urls: {
       original: 'http://i.pximg.net/img-original/img/2024/05/01/12/00/00/123456_p0.png',
       regular: 'https://i.pximg.net/img-master/img/2024/05/01/12/00/00/123456_p0_master1200.jpg'
@@ -179,6 +181,7 @@ describe('pixiv parse', () => {
       shareCount: 0
     })
     expect(illust.bookmarked).toBe(true)
+    expect(illust.bookmarkId).toBe('987654')
     expect(illust.pages).toHaveLength(2)
     expect(illust.pages[0]?.url).toBe(
       'https://i.pximg.net/img-original/img/2024/05/01/12/00/00/123456_p0.png'
@@ -200,6 +203,59 @@ describe('pixiv parse', () => {
       'image:image_02.png'
     ])
     expect(plan.files[0]?.url).toContain('/img-original/')
+  })
+
+  it('parses only valid Pixiv bookmark ids', () => {
+    const missing = parsePixivIllust(
+      {
+        ...detailEnvelope,
+        body: { ...detailEnvelope.body, bookmarkData: {} }
+      },
+      pagesEnvelope,
+      null,
+      '123456'
+    )
+    expect(missing.bookmarkId).toBeNull()
+    expect(missing.bookmarked).toBe(true)
+
+    const invalid = parsePixivIllust(
+      {
+        ...detailEnvelope,
+        body: { ...detailEnvelope.body, bookmarkData: { id: 'bad-id' } }
+      },
+      pagesEnvelope,
+      null,
+      '123456'
+    )
+    expect(invalid.bookmarkId).toBeNull()
+    expect(invalid.bookmarked).toBe(true)
+
+    const zero = parsePixivIllust(
+      {
+        ...detailEnvelope,
+        body: {
+          ...detailEnvelope.body,
+          isBookmarked: undefined,
+          bookmarkData: { id: '0' }
+        }
+      },
+      pagesEnvelope,
+      null,
+      '123456'
+    )
+    expect(zero.bookmarkId).toBeNull()
+    expect(zero.bookmarked).toBeNull()
+
+    const numeric = parsePixivIllust(
+      {
+        ...detailEnvelope,
+        body: { ...detailEnvelope.body, bookmarkData: { id: 987654 } }
+      },
+      pagesEnvelope,
+      null,
+      '123456'
+    )
+    expect(numeric.bookmarkId).toBe('987654')
   })
 
   it('does not download a separate cover for gallery works', () => {
@@ -318,5 +374,105 @@ describe('pixiv parse', () => {
     )
     expect(replies.items).toHaveLength(1)
     expect(replies.nextCursor).toBeNull()
+  })
+})
+
+describe('PixivAdapter unfavorite', () => {
+  function createAdapter(detailBody: Record<string, unknown>, deleteResponse?: unknown) {
+    const calls: Array<{
+      accountId: string
+      path: string
+      options: unknown
+    }> = []
+    const engine = {
+      fetchAjax: async (accountId: string, path: string, options: unknown = {}) => {
+        calls.push({ accountId, path, options })
+        if (path.startsWith('/ajax/illust/')) {
+          return {
+            status: 200,
+            url: '',
+            json: { error: false, message: '', body: detailBody },
+            text: ''
+          }
+        }
+        if (path === '/ajax/illusts/bookmarks/delete') {
+          return {
+            status: 200,
+            url: '',
+            json: deleteResponse ?? { error: false, message: '', body: [] },
+            text: ''
+          }
+        }
+        throw new Error(`unexpected Pixiv path: ${path}`)
+      }
+    } as unknown as ConstructorParameters<typeof PixivAdapter>[0]
+    return { adapter: new PixivAdapter(engine), calls }
+  }
+
+  it('deletes a bookmark with the bookmark id returned by the detail endpoint', async () => {
+    const { adapter, calls } = createAdapter(detailEnvelope.body)
+
+    await expect(adapter.unfavorite('account', '123456')).resolves.toEqual({ changed: true })
+    expect(calls).toEqual([
+      {
+        accountId: 'account',
+        path: '/ajax/illust/123456?full=1&lang=zh',
+        options: {}
+      },
+      {
+        accountId: 'account',
+        path: '/ajax/illusts/bookmarks/delete',
+        options: {
+          method: 'POST',
+          form: { bookmark_id: '987654' }
+        }
+      }
+    ])
+  })
+
+  it('does not send a write when the work is not bookmarked', async () => {
+    const { adapter, calls } = createAdapter({
+      ...detailEnvelope.body,
+      isBookmarked: false,
+      bookmarkData: {}
+    })
+
+    await expect(adapter.unfavorite('account', '123456')).resolves.toEqual({ changed: false })
+    expect(calls.map((call) => call.path)).toEqual(['/ajax/illust/123456?full=1&lang=zh'])
+  })
+
+  it('rejects unknown bookmark state and missing bookmark ids', async () => {
+    const unknown = createAdapter({
+      ...detailEnvelope.body,
+      isBookmarked: null,
+      bookmarkData: {}
+    })
+    await expect(unknown.adapter.unfavorite('account', '123456')).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE'
+    })
+    expect(unknown.calls.map((call) => call.path)).toEqual(['/ajax/illust/123456?full=1&lang=zh'])
+
+    const missingId = createAdapter({
+      ...detailEnvelope.body,
+      bookmarkData: {}
+    })
+    await expect(missingId.adapter.unfavorite('account', '123456')).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE'
+    })
+    expect(missingId.calls.map((call) => call.path)).toEqual([
+      '/ajax/illust/123456?full=1&lang=zh'
+    ])
+  })
+
+  it('surfaces a Pixiv rejection from the delete endpoint', async () => {
+    const { adapter } = createAdapter(detailEnvelope.body, {
+      error: true,
+      message: 'unexpected rejection',
+      body: []
+    })
+
+    await expect(adapter.unfavorite('account', '123456')).rejects.toMatchObject({
+      code: 'API_REJECTED'
+    })
   })
 })

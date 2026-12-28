@@ -6,9 +6,11 @@ import {
   parseFavoriteFolders,
   parseFavoritesPage,
   parseIdentity,
+  parseInteractionState,
   parseLikedPage,
   parseMedia,
   parseResponse,
+  parseWriteResult,
   parseWork,
   parseWorkMeta
 } from '../../src/main/platforms/douyin/parse'
@@ -519,5 +521,46 @@ describe('parseIdentity', () => {
   it('rejects missing or malformed identities', () => {
     expectCode(() => parseIdentity({}), 'AUTH_REQUIRED')
     expectCode(() => parseIdentity({ user: { sec_uid: 'short' } }), 'AUTH_REQUIRED')
+  })
+})
+
+describe('parseInteractionState', () => {
+  it('reads the current viewer state and aweme type', () => {
+    expect(
+      parseInteractionState(
+        {
+          aweme_detail: {
+            aweme_id: '123',
+            user_digged: 1,
+            collect_stat: 0,
+            aweme_type: 68
+          }
+        },
+        '123'
+      )
+    ).toEqual({ liked: true, collected: false, awemeType: '68' })
+  })
+
+  it('keeps unknown viewer flags and rejects missing or mismatched details', () => {
+    expect(
+      parseInteractionState({ aweme_detail: { aweme_id: '123' } }, '123')
+    ).toEqual({ liked: null, collected: null, awemeType: '0' })
+    expectCode(() => parseInteractionState({}, '123'), 'INVALID_RESPONSE')
+    expectCode(
+      () => parseInteractionState({ aweme_detail: { aweme_id: '456' } }, '123'),
+      'INVALID_RESPONSE'
+    )
+  })
+})
+
+describe('parseWriteResult', () => {
+  it('accepts an explicit success response', () => {
+    expect(() => parseWriteResult({ status_code: '0' })).not.toThrow()
+    expect(() => parseWriteResult({ status_code: 0 })).not.toThrow()
+  })
+
+  it('rejects missing or non-zero confirmations', () => {
+    expectCode(() => parseWriteResult({}), 'WRITE_UNCONFIRMED')
+    expectCode(() => parseWriteResult({ status_code: '1' }), 'WRITE_UNCONFIRMED')
   })
 })

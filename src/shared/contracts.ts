@@ -89,6 +89,8 @@ export const commands = {
     action: z.enum(['pause', 'resume', 'stop'])
   }),
   favoriteFolders: z.object({ accountId: idSchema }),
+  unlikeWork: z.object({ accountId: idSchema, workId: workIdSchema }),
+  unfavoriteWork: z.object({ accountId: idSchema, workId: workIdSchema }),
 
   media: z.object({ accountId: idSchema, workId: workIdSchema }),
   comments: z.object({
@@ -131,7 +133,8 @@ export const commands = {
           author: z.string().max(500).default(''),
           coverUrl: z.string().max(4000).nullable().default(null),
           accountId: idSchema.nullable().default(null),
-          local: z.boolean().default(false)
+          local: z.boolean().default(false),
+          interaction: z.enum(['unlike', 'unfavorite']).optional()
         })
       )
       .min(1)
@@ -484,6 +487,8 @@ export interface Outputs {
   favoritesStart: FavoritesTask
   favoritesControl: FavoritesTask | null
   favoriteFolders: FavoriteFolder[]
+  unlikeWork: { changed: boolean }
+  unfavoriteWork: { changed: boolean }
   media: MediaDetail
   comments: CommentPage
   savePlayback: null
@@ -530,6 +535,7 @@ export interface PlayerQueueEntry {
   coverUrl: string | null
   accountId: string | null
   local: boolean
+  interaction?: 'unlike' | 'unfavorite'
 }
 
 export type WindowControlAction = 'minimize' | 'maximize' | 'close'
