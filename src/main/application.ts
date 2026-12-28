@@ -5,6 +5,7 @@ import { existsSync, promises as fs, statSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   commands,
+  platformLabel,
   type Command,
   type Diagnostics,
   type PlayerQueueEntry,
@@ -722,14 +723,12 @@ export class Application {
     const account = await db.call('account', { accountId })
     if (account.platform === 'pixiv' && action === 'unlike')
       throw new AppError('INVALID_COMMAND', 'Pixiv 暂不支持取消喜欢。')
-    if (account.platform !== 'douyin' && account.platform !== 'pixiv')
+    if (account.platform !== 'douyin' && account.platform !== 'pixiv' && account.platform !== 'xhs')
       throw new AppError('INVALID_COMMAND', '当前平台暂不支持此操作。')
     if (!account.remoteId)
       throw new AppError(
         'AUTH_REQUIRED',
-        account.platform === 'pixiv'
-          ? '请先登录并核验该 Pixiv 账号。'
-          : '请先登录并核验该抖音账号。'
+        `请先登录并核验该${platformLabel(account.platform)}账号。`
       )
     const result = await this.withAuthHint(accountId, async () => {
       const identity = await this.router.fetchIdentity(accountId)

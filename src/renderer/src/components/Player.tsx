@@ -1241,6 +1241,7 @@ export function Player(props: {
             {currentEntry?.interaction &&
             currentEntry.accountId &&
             (currentEntry.platform === 'douyin' ||
+              currentEntry.platform === 'xhs' ||
               (currentEntry.platform === 'pixiv' &&
                 currentEntry.interaction === 'unfavorite')) &&
             !interactionDone.has(currentInteractionKey) ? (
@@ -1695,8 +1696,8 @@ export function Player(props: {
           onClose={() => setInteractConfirm(null)}
         >
           {interactConfirm.action === 'unlike'
-            ? `将在抖音中取消喜欢「${interactConfirm.title}」。本地只会从喜欢列表移除，不会删除已下载文件。`
-            : `将在${interactConfirm.platform === 'pixiv' ? 'Pixiv' : '抖音'}中取消收藏「${interactConfirm.title}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
+            ? `将在${platformLabel(interactConfirm.platform)}中取消喜欢「${interactConfirm.title}」。本地只会从喜欢列表移除，不会删除已下载文件。`
+            : `将在${platformLabel(interactConfirm.platform)}中取消收藏「${interactConfirm.title}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
         </Dialog>
       ) : null}
     </div>

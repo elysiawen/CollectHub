@@ -2,7 +2,7 @@ import { BrowserWindow, session } from 'electron'
 import type { EngineState, EngineStatus } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type { AttentionEvent } from '../types'
-import { findXhsSearchToken, type XhsListSnapshot } from './parse'
+import { findXhsSearchToken, parseXhsWriteResult, type XhsListSnapshot } from './parse'
 import { CHROME_USER_AGENT } from '../user-agent'
 
 type Obj = Record<string, any>
@@ -61,6 +61,16 @@ interface AccountEngine {
   likes: WindowSlot
   favorites: WindowSlot
   search: WindowSlot
+}
+
+interface NoteInteractionInfo {
+  ready: boolean
+  stateReady: boolean
+  loggedIn: boolean
+  liked: boolean | null
+  collected: boolean | null
+  hasLike: boolean
+  hasCollect: boolean
 }
 
 const IDENTITY_SCRIPT = `(() => {
@@ -202,6 +212,73 @@ const SEARCH_TOKEN_SCRIPT = `(() => {
   } catch (error) {
     return JSON.stringify({ entries: [] });
   }
+})()`
+
+const noteInteractionScript = (workId: string) => `(() => {
+  try {
+    const unwrap = (value) => {
+      let current = value;
+      for (let i = 0; i < 5; i += 1) {
+        if (!current || typeof current !== 'object') break;
+        if ('_rawValue' in current && current._rawValue !== undefined) { current = current._rawValue; continue; }
+        if ('_value' in current && current._value !== undefined) { current = current._value; continue; }
+        if (current.__v_isRef && 'value' in current) { current = current.value; continue; }
+        break;
+      }
+      return current;
+    };
+    const workId = ${JSON.stringify(workId)};
+    const state = window.__INITIAL_STATE__ || {};
+    const user = unwrap(state.user) || {};
+    const noteRoot = unwrap(state.note) || {};
+    const map = unwrap(noteRoot.noteDetailMap) || {};
+    let entry = unwrap(map[workId]) || null;
+    if (!entry) {
+      for (const key of Object.keys(map)) {
+        const candidate = unwrap(map[key]) || {};
+        const candidateNote = unwrap(candidate.note) || candidate;
+        const id = candidateNote.noteId || candidateNote.note_id || candidateNote.id;
+        if (id === workId) { entry = candidate; break; }
+      }
+    }
+    const note = entry ? (unwrap(entry.note) || entry) : null;
+    const interact = note ? (unwrap(note.interactInfo ?? note.interact_info) || {}) : {};
+    const liked = typeof interact.liked === 'boolean' ? interact.liked : null;
+    const collected = typeof interact.collected === 'boolean'
+      ? interact.collected
+      : (typeof interact.collect === 'boolean' ? interact.collect : null);
+    const bar = document.querySelector('.interact-container .buttons.engage-bar-style');
+    const likeButton = bar ? bar.querySelector('.like-wrapper') : null;
+    const collectButton = bar ? bar.querySelector('.collect-wrapper') : null;
+    return {
+      ready: !!note && !!bar,
+      stateReady: !!(window.__INITIAL_STATE__ && window.__INITIAL_STATE__.user),
+      loggedIn: unwrap(user.loggedIn) === true,
+      liked,
+      collected,
+      hasLike: !!likeButton,
+      hasCollect: !!collectButton
+    };
+  } catch (error) {
+    return {
+      ready: false,
+      stateReady: false,
+      loggedIn: false,
+      liked: null,
+      collected: null,
+      hasLike: false,
+      hasCollect: false
+    };
+  }
+})()`
+
+const clickNoteInteractionScript = (action: 'unlike' | 'unfavorite') => `(() => {
+  const selector = ${JSON.stringify(action === 'unlike' ? '.like-wrapper' : '.collect-wrapper')};
+  const bar = document.querySelector('.interact-container .buttons.engage-bar-style');
+  const button = bar ? bar.querySelector(selector) : null;
+  if (!button) return { clicked: false };
+  button.click();
+  return { clicked: true };
 })()`
 
 const QUIET_MEDIA_SCRIPT = `(() => {
@@ -1032,6 +1109,118 @@ export class XhsEngine {
           await this.delay(state, 300)
         }
         return null
+      } finally {
+        this.endRequest(state)
+      }
+    })
+  }
+
+  setNoteInteraction(
+    accountId: string,
+    workId: string,
+    xsecToken: string | null,
+    xsecSource: 'pc_liked' | 'pc_search',
+    action: 'unlike' | 'unfavorite'
+  ): Promise<{ changed: boolean }> {
+    const state = this.stateFor(accountId)
+    return this.enqueue(state, async () => {
+      this.beginRequest(state)
+      try {
+        const query = xsecToken
+          ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=${encodeURIComponent(xsecSource)}`
+          : ''
+        const target = `${XHS_ORIGIN}/explore/${encodeURIComponent(workId)}${query}`
+        const win = await this.openSlotWindow(state, state.main, target, true)
+        const deadline = Date.now() + 20_000
+        let info: NoteInteractionInfo | null = null
+        while (Date.now() < deadline) {
+          this.checkCancelled(state)
+          info = await this.executeJson<NoteInteractionInfo>(
+            win,
+            noteInteractionScript(workId)
+          )
+          if (info?.ready) break
+          if (info?.stateReady && info.loggedIn === false)
+            throw new AppError(
+              'AUTH_REQUIRED',
+              '小红书登录状态已失效，请打开小红书窗口重新登录。'
+            )
+          const page = await this.pageState(accountId)
+          if (page.captcha)
+            throw new AppError(
+              'VERIFICATION_REQUIRED',
+              '小红书要求人工验证，请打开小红书窗口完成后重试。'
+            )
+          await this.delay(state, 250)
+        }
+        if (!info?.ready)
+          throw new AppError('TIMEOUT', '小红书作品页加载超时，请稍后重试。')
+        if (!info.loggedIn)
+          throw new AppError(
+            'AUTH_REQUIRED',
+            '小红书登录状态已失效，请打开小红书窗口重新登录。'
+          )
+        const current = action === 'unlike' ? info.liked : info.collected
+        if (current === null)
+          throw new AppError(
+            'INVALID_RESPONSE',
+            action === 'unlike'
+              ? '小红书未返回明确的当前点赞状态，请在原页核对。'
+              : '小红书未返回明确的当前收藏状态，请在原页核对。'
+          )
+        if (!current) return { changed: false }
+        if (action === 'unlike' && !info.hasLike)
+          throw new AppError(
+            'INVALID_RESPONSE',
+            '小红书页面未找到点赞按钮，请在原页核对。'
+          )
+        if (action === 'unfavorite' && !info.hasCollect)
+          throw new AppError(
+            'INVALID_RESPONSE',
+            '小红书页面未找到收藏按钮，请在原页核对。'
+          )
+        const startedAt = Date.now()
+        const clicked = await this.executeJson<{ clicked?: boolean }>(
+          win,
+          clickNoteInteractionScript(action)
+        )
+        if (!clicked?.clicked)
+          throw new AppError('INVALID_RESPONSE', '无法操作小红书页面按钮，请在原页核对。')
+        const endpoint =
+          action === 'unlike'
+            ? '/api/sns/web/v1/note/dislike'
+            : '/api/sns/web/v1/note/uncollect'
+        const writeDeadline = Date.now() + 15_000
+        while (Date.now() < writeDeadline) {
+          this.checkCancelled(state)
+          const capture = [...state.main.captures]
+            .reverse()
+            .find((item) => item.path === endpoint && item.at >= startedAt)
+          if (capture) {
+            parseXhsWriteResult(capture.json)
+            return { changed: true }
+          }
+          await this.delay(state, 150)
+        }
+        const page = await this.pageState(accountId)
+        if (page.captcha)
+          throw new AppError(
+            'VERIFICATION_REQUIRED',
+            '小红书要求人工验证，请打开小红书窗口完成后重试。'
+          )
+        const latest = await this.executeJson<NoteInteractionInfo>(
+          win,
+          noteInteractionScript(workId)
+        )
+        if (latest?.stateReady && latest.loggedIn === false)
+          throw new AppError(
+            'AUTH_REQUIRED',
+            '小红书登录状态已失效，请打开小红书窗口重新登录。'
+          )
+        throw new AppError(
+          'TIMEOUT',
+          '等待小红书取消操作结果超时，请检查小红书窗口后重试。'
+        )
       } finally {
         this.endRequest(state)
       }

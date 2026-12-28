@@ -12,6 +12,7 @@ import {
   parseXhsListPage,
   parseXhsNoteHtml,
   parseXhsSnapshot,
+  parseXhsWriteResult,
   pickXhsVideo,
   xhsImageToken,
   xhsTimeFromNoteId
@@ -81,6 +82,16 @@ const noteFixture = {
 
 function htmlWithState(state: unknown): string {
   return `<html><body><script>window.__INITIAL_STATE__=${JSON.stringify(state)}</script></body></html>`
+}
+
+function expectCode(fn: () => unknown, code: string): void {
+  let thrown: unknown
+  try {
+    fn()
+  } catch (error) {
+    thrown = error
+  }
+  expect(thrown).toMatchObject({ code })
 }
 
 describe('xhs parse', () => {
@@ -446,6 +457,23 @@ describe('xhs parse', () => {
       replies: 2
     })
   })
+
+  it('validates write responses and maps auth errors', () => {
+    expect(() => parseXhsWriteResult({ code: 0, success: true, data: null })).not.toThrow()
+    expect(() => parseXhsWriteResult({ success: true })).not.toThrow()
+    expectCode(
+      () => parseXhsWriteResult({ code: -100, success: false, msg: '登录已过期' }),
+      'AUTH_REQUIRED'
+    )
+    expectCode(
+      () => parseXhsWriteResult({ code: 300011, success: false, msg: '操作频繁' }),
+      'UPSTREAM_RISK_CONTROL'
+    )
+    expectCode(
+      () => parseXhsWriteResult({ code: 1, success: false, msg: '操作失败' }),
+      'API_REJECTED'
+    )
+  })
 })
 
 describe('xhs token recovery', () => {
@@ -537,5 +565,94 @@ describe('xhs token recovery', () => {
     expect(fetchCalls[0]).toEqual({ token: 'EXPIRED-token', source: 'pc_liked' })
     expect(fetchCalls.at(-1)).toEqual({ token: 'FRESH-token', source: 'pc_search' })
     expect(remembered).toContainEqual({ workId: noteFixture.noteId, token: 'FRESH-token' })
+  })
+})
+
+describe('xhs interactions', () => {
+  it('uses the page-native unlike action when the note is liked', async () => {
+    const calls: Array<{
+      workId: string
+      token: string | null
+      source: string
+      action: string
+    }> = []
+    const engine = {
+      fetchNoteHtml: async () =>
+        htmlWithState({
+          note: { noteDetailMap: { [noteFixture.noteId]: { note: noteFixture } } },
+          user: { loggedIn: true }
+        }),
+      setNoteInteraction: async (
+        _accountId: string,
+        workId: string,
+        token: string | null,
+        source: string,
+        action: string
+      ) => {
+        calls.push({ workId, token, source, action })
+        return { changed: true }
+      }
+    } as unknown as ConstructorParameters<typeof XhsAdapter>[0]
+    const adapter = new XhsAdapter(engine, {
+      tokenOf: async () => 'TOKEN',
+      rememberToken: async () => undefined
+    })
+
+    await expect(adapter.unlike('account', noteFixture.noteId)).resolves.toEqual({ changed: true })
+    expect(calls).toEqual([
+      { workId: noteFixture.noteId, token: 'TOKEN', source: 'pc_liked', action: 'unlike' }
+    ])
+  })
+
+  it('does not write when the note is already unliked or uncollected', async () => {
+    let called = false
+    const unliked = {
+      ...noteFixture,
+      interactInfo: { ...noteFixture.interactInfo, liked: false, collected: false }
+    }
+    const engine = {
+      fetchNoteHtml: async () =>
+        htmlWithState({
+          note: { noteDetailMap: { [noteFixture.noteId]: { note: unliked } } },
+          user: { loggedIn: true }
+        }),
+      setNoteInteraction: async () => {
+        called = true
+        return { changed: true }
+      }
+    } as unknown as ConstructorParameters<typeof XhsAdapter>[0]
+    const adapter = new XhsAdapter(engine, {
+      tokenOf: async () => 'TOKEN',
+      rememberToken: async () => undefined
+    })
+
+    await expect(adapter.unlike('account', noteFixture.noteId)).resolves.toEqual({ changed: false })
+    await expect(adapter.unfavorite('account', noteFixture.noteId)).resolves.toEqual({
+      changed: false
+    })
+    expect(called).toBe(false)
+  })
+
+  it('rejects an unknown collection state', async () => {
+    const unknown = {
+      ...noteFixture,
+      interactInfo: { ...noteFixture.interactInfo, collected: undefined }
+    }
+    const engine = {
+      fetchNoteHtml: async () =>
+        htmlWithState({
+          note: { noteDetailMap: { [noteFixture.noteId]: { note: unknown } } },
+          user: { loggedIn: true }
+        }),
+      setNoteInteraction: async () => ({ changed: true })
+    } as unknown as ConstructorParameters<typeof XhsAdapter>[0]
+    const adapter = new XhsAdapter(engine, {
+      tokenOf: async () => 'TOKEN',
+      rememberToken: async () => undefined
+    })
+
+    await expect(adapter.unfavorite('account', noteFixture.noteId)).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE'
+    })
   })
 })

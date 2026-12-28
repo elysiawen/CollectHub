@@ -302,6 +302,39 @@ export class XhsAdapter implements PlatformAdapter {
     return buildXhsMedia(note, this.id)
   }
 
+  private async setNoteInteraction(
+    accountId: string,
+    workId: string,
+    action: 'unlike' | 'unfavorite'
+  ): Promise<{ changed: boolean }> {
+    const note = await this.loadNote(accountId, workId)
+    const current = action === 'unlike' ? note.liked : note.collected
+    if (current === null)
+      throw new AppError(
+        'INVALID_RESPONSE',
+        action === 'unlike'
+          ? '小红书未返回明确的当前点赞状态，请在原页核对。'
+          : '小红书未返回明确的当前收藏状态，请在原页核对。'
+      )
+    if (!current) return { changed: false }
+    const token = await this.tokenFor(workId)
+    return this.engine.setNoteInteraction(
+      accountId,
+      workId,
+      token,
+      this.tokenSources.get(workId) ?? 'pc_liked',
+      action
+    )
+  }
+
+  async unlike(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    return this.setNoteInteraction(accountId, workId, 'unlike')
+  }
+
+  async unfavorite(accountId: string, workId: string): Promise<{ changed: boolean }> {
+    return this.setNoteInteraction(accountId, workId, 'unfavorite')
+  }
+
   async fetchComments(
     accountId: string,
     workId: string,

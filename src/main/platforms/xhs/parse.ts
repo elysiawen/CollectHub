@@ -578,10 +578,12 @@ export function parseXhsIdentity(raw: unknown): PlatformIdentity {
   }
 }
 
-function assertXhsApi(json: unknown): Obj {
+function assertXhsEnvelope(json: unknown, requireData: boolean): Obj {
   if (!json || typeof json !== 'object' || Array.isArray(json))
     throw new AppError('INVALID_RESPONSE', '小红书接口没有返回有效数据。')
   const root = json as Obj
+  if (!('success' in root) && !('code' in root))
+    throw new AppError('INVALID_RESPONSE', '小红书接口响应格式异常。')
   const code = root.code
   const ok = root.success !== false && (code === undefined || code === 0 || code === '0')
   if (!ok) {
@@ -598,7 +600,7 @@ function assertXhsApi(json: unknown): Obj {
     if ([300011, 300012, 461, 401, 403].includes(numericCode) || /异常|频繁|风控|限制/.test(message))
       throw new AppError(
         'UPSTREAM_RISK_CONTROL',
-        '小红书暂时限制了当前接口的读取，已暂停；请稍候或检查小红书窗口。',
+        '小红书暂时限制了当前操作，请稍候或检查小红书窗口。',
         'envelope.risk_code'
       )
     throw new AppError(
@@ -607,9 +609,20 @@ function assertXhsApi(json: unknown): Obj {
       'envelope.rejected'
     )
   }
-  if (!root.data || typeof root.data !== 'object' || Array.isArray(root.data))
+  if (
+    requireData &&
+    (!root.data || typeof root.data !== 'object' || Array.isArray(root.data))
+  )
     throw new AppError('INVALID_RESPONSE', '小红书接口缺少必要的数据字段。')
-  return root.data as Obj
+  return object(root.data)
+}
+
+function assertXhsApi(json: unknown): Obj {
+  return assertXhsEnvelope(json, true)
+}
+
+export function parseXhsWriteResult(json: unknown): void {
+  assertXhsEnvelope(json, false)
 }
 
 function parseHasMore(value: unknown): boolean {

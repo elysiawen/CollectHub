@@ -106,6 +106,7 @@ export function WorkBrowserPage(props: {
   const interactionAction = props.scope === 'likes' ? 'unlike' : 'unfavorite'
   const canInteract =
     account?.platform === 'douyin' ||
+    account?.platform === 'xhs' ||
     (account?.platform === 'pixiv' && interactionAction === 'unfavorite')
   const scopeFields =
     props.scope === 'folder' && props.folderId
@@ -545,8 +546,8 @@ export function WorkBrowserPage(props: {
           onClose={() => setInteractConfirm(null)}
         >
           {interactConfirm.action === 'unlike'
-            ? `将在抖音中取消喜欢「${interactConfirm.work.title || interactConfirm.work.id}」。本地只会从喜欢列表移除，不会删除已下载文件。`
-            : `将在${account?.platform === 'pixiv' ? 'Pixiv' : '抖音'}中取消收藏「${interactConfirm.work.title || interactConfirm.work.id}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
+            ? `将在${platformLabel(account?.platform ?? '')}中取消喜欢「${interactConfirm.work.title || interactConfirm.work.id}」。本地只会从喜欢列表移除，不会删除已下载文件。`
+            : `将在${platformLabel(account?.platform ?? '')}中取消收藏「${interactConfirm.work.title || interactConfirm.work.id}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
         </Dialog>
       ) : null}
     </div>
