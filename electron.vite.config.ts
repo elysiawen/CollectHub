@@ -8,7 +8,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
-          'database-worker': resolve('src/main/storage/worker.ts')
+          'database-worker': resolve('src/main/storage/worker.ts'),
+          'heic-worker': resolve('src/main/download/heic-worker.ts')
         },
         output: { format: 'cjs', entryFileNames: '[name].cjs' }
       }

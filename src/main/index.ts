@@ -6,6 +6,8 @@ import { CHANGED, CHANNEL, CLOSE_WINDOW, WINDOW_CONTROL, WINDOW_STATE } from '..
 import { Database } from './storage/client'
 import { Application } from './application'
 import { AppError, publicError } from './errors'
+import { isHeicFile } from './download/heic'
+import { decodeHeicInWorker } from './download/heic-preview'
 import { CHROME_USER_AGENT } from './platforms/user-agent'
 import {
   loadWindowStates,
@@ -81,6 +83,57 @@ function mimeForPath(filePath: string): string {
   return map[ext] ?? 'application/octet-stream'
 }
 
+const heicPreviewCache = new Map<string, { mtimeMs: number; data: Buffer }>()
+const HEIC_PREVIEW_CACHE_LIMIT = 4
+const HEIC_PREVIEW_CACHE_BYTES = 64 * 1024 * 1024
+const heicPreviewInFlight = new Map<string, Promise<Buffer | null>>()
+let heicPreviewCacheBytes = 0
+
+function rememberHeicPreview(key: string, mtimeMs: number, data: Buffer): void {
+  const previous = heicPreviewCache.get(key)
+  if (previous) heicPreviewCacheBytes -= previous.data.length
+  heicPreviewCache.set(key, { mtimeMs, data })
+  heicPreviewCacheBytes += data.length
+  while (
+    heicPreviewCache.size > 1 &&
+    (heicPreviewCache.size > HEIC_PREVIEW_CACHE_LIMIT ||
+      heicPreviewCacheBytes > HEIC_PREVIEW_CACHE_BYTES)
+  ) {
+    const oldest = heicPreviewCache.keys().next().value
+    if (oldest === undefined) break
+    const entry = heicPreviewCache.get(oldest)
+    heicPreviewCache.delete(oldest)
+    if (entry) heicPreviewCacheBytes -= entry.data.length
+  }
+}
+
+/** Converts a HEIC/HEIF file to JPEG in memory for in-app display; the file on disk is untouched. */
+async function heicPreview(filePath: string, mtimeMs: number): Promise<Buffer | null> {
+  const cached = heicPreviewCache.get(filePath)
+  if (cached && cached.mtimeMs === mtimeMs) {
+    heicPreviewCache.delete(filePath)
+    heicPreviewCache.set(filePath, cached)
+    return cached.data
+  }
+  const key = `${filePath}\0${mtimeMs}`
+  const running = heicPreviewInFlight.get(key)
+  if (running) return running
+  const task = (async (): Promise<Buffer | null> => {
+    try {
+      if (!(await isHeicFile(filePath))) return null
+      const data = await decodeHeicInWorker(await fs.readFile(filePath))
+      rememberHeicPreview(filePath, mtimeMs, data)
+      return data
+    } catch {
+      return null
+    } finally {
+      heicPreviewInFlight.delete(key)
+    }
+  })()
+  heicPreviewInFlight.set(key, task)
+  return task
+}
+
 async function serveLocalFile(
   filePath: string,
   range: string | null,
@@ -93,6 +146,21 @@ async function serveLocalFile(
     return new Response('Not found', { status: 404 })
   }
   if (!stats.isFile()) return new Response('Not found', { status: 404 })
+  const declaredType = (mimeType || mimeForPath(filePath)).toLowerCase()
+  // Inspect by content too, so HEIC files saved with the wrong extension/mime still display.
+  if (declaredType.startsWith('image/') || /\.(heic|heif)$/i.test(filePath)) {
+    const preview = await heicPreview(filePath, stats.mtimeMs)
+    if (preview) {
+      return new Response(new Uint8Array(preview), {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': String(preview.length),
+          'Cache-Control': 'private, max-age=3600'
+        }
+      })
+    }
+  }
   const size = stats.size
   const headers = new Headers({
     'Content-Type': mimeType || mimeForPath(filePath),

@@ -113,6 +113,9 @@ describe('xiaohongshu parse', () => {
     expect(parsed.note?.tags).toEqual(['旅行', '摄影'])
     expect(parsed.note?.streams).toHaveLength(2)
     expect(parsed.note?.images[0]?.originalUrl).toBe('https://sns-img-bd.xhscdn.com/cover-file-id')
+    expect(parsed.note?.images[0]?.exportUrl).toBe(
+      'https://ci.xiaohongshu.com/cover-file-id?imageView2/format/jpeg'
+    )
   })
 
   it('prefers originVideoKey and otherwise picks the highest stream', () => {
@@ -220,8 +223,8 @@ describe('xiaohongshu parse', () => {
     )
     expect(plan.files.some((file) => file.kind === 'cover')).toBe(false)
     expect(buildXhsMedia(note).images.map((image) => image.url)).toEqual([
-      'https://sns-img-bd.xhscdn.com/img-one',
-      'https://sns-img-bd.xhscdn.com/img-two'
+      'https://ci.xiaohongshu.com/img-one?imageView2/format/jpeg',
+      'https://ci.xiaohongshu.com/img-two?imageView2/format/jpeg'
     ])
     expect(() =>
       buildXhsDownloadPlan(note, gallery.noteId, {

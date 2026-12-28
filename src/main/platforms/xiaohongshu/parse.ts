@@ -90,6 +90,7 @@ export interface XhsImage {
   token: string
   displayUrl: string | null
   originalUrl: string | null
+  exportUrl: string | null
   width: number | null
   height: number | null
   live: boolean
@@ -154,6 +155,9 @@ function parseImages(raw: Obj): XhsImage[] {
     const fileId = text(item.fileId ?? item.file_id ?? item.traceId ?? item.trace_id ?? '')
     const token = fileId || xhsImageToken(urlDefault) || xhsImageToken(urlPre)
     const originalUrl = token ? normalizeXhsUrl(`https://sns-img-bd.xhscdn.com/${token}`) : null
+    const exportUrl = token
+      ? normalizeXhsUrl(`https://ci.xiaohongshu.com/${token}?imageView2/format/jpeg`)
+      : null
     const liveUrl = extractLiveUrl(item)
     const width = Math.round(finite(item.width, 0))
     const height = Math.round(finite(item.height, 0))
@@ -161,6 +165,7 @@ function parseImages(raw: Obj): XhsImage[] {
       token,
       displayUrl: urlDefault ?? urlPre ?? originalUrl,
       originalUrl,
+      exportUrl,
       width: width > 0 ? width : null,
       height: height > 0 ? height : null,
       live: item.livePhoto === true || item.live_photo === true,
@@ -352,7 +357,7 @@ export function buildXhsMedia(note: XhsNote, platform = 'xiaohongshu'): MediaDet
     note.mediaType === 'gallery'
       ? note.images
           .map((image) => ({
-            url: image.originalUrl ?? image.displayUrl ?? '',
+            url: image.exportUrl ?? image.originalUrl ?? image.displayUrl ?? '',
             liveUrl: image.liveUrl
           }))
           .filter((image) => !!image.url)
