@@ -533,6 +533,32 @@ export interface WindowState {
   maximized: boolean
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'disabled'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface UpdateState {
+  status: UpdateStatus
+  currentVersion: string
+  version: string | null
+  percent: number | null
+  message: string | null
+}
+
+export interface UpdateAPI {
+  state(): Promise<UpdateState | null>
+  check(): Promise<UpdateState | null>
+  download(): Promise<UpdateState | null>
+  install(): Promise<void>
+  onState(callback: (state: UpdateState) => void): () => void
+}
+
 export interface DesktopAPI {
   invoke<K extends Command>(
     command: K,
@@ -542,4 +568,5 @@ export interface DesktopAPI {
   closeWindow(): void
   windowControl(action: WindowControlAction): void
   onWindowState(callback: (state: WindowState) => void): () => void
+  updater: UpdateAPI
 }

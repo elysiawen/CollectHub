@@ -18,6 +18,12 @@ asar: true
 npmRebuild: false
 artifactName: CollectHub-${version}-${os}-${arch}.${ext}
 
+publish:
+  provider: github
+  owner: elysiawen
+  repo: CollectHub
+  releaseType: release
+
 win:
   executableName: CollectHub
   icon: build/icon.ico

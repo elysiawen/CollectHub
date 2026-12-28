@@ -2,12 +2,23 @@ import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, protocol, session
 import { createReadStream, existsSync, mkdirSync, promises as fs } from 'node:fs'
 import { extname, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
-import { CHANGED, CHANNEL, CLOSE_WINDOW, WINDOW_CONTROL, WINDOW_STATE } from '../shared/channels'
+import {
+  CHANGED,
+  CHANNEL,
+  CLOSE_WINDOW,
+  UPDATE_CHECK,
+  UPDATE_DOWNLOAD,
+  UPDATE_INSTALL,
+  UPDATE_STATE,
+  WINDOW_CONTROL,
+  WINDOW_STATE
+} from '../shared/channels'
 import { Database } from './storage/client'
 import { Application } from './application'
 import { AppError, publicError } from './errors'
 import { isHeicFile } from './download/heic'
 import { decodeHeicInWorker } from './download/heic-preview'
+import { UpdateService } from './updater'
 import { CHROME_USER_AGENT } from './platforms/user-agent'
 import {
   loadWindowStates,
@@ -32,6 +43,7 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null
 let application: Application | null = null
 let tray: Tray | null = null
+let updateService: UpdateService | null = null
 let cleaned = false
 let quitting = false
 let shuttingDown = false
@@ -501,6 +513,13 @@ function createPlayerWindow(sessionId: string): BrowserWindow {
   return win
 }
 
+if (!app.isPackaged) {
+  // Keep development/test accounts, databases, and browser sessions separate from installed builds.
+  const devUserData = join(app.getPath('appData'), `${app.getName()}-dev`)
+  mkdirSync(devUserData, { recursive: true })
+  app.setPath('userData', devUserData)
+}
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
@@ -556,7 +575,27 @@ if (!gotLock) {
         else win.maximize()
       } else if (action === 'close') win.close()
     })
+    updateService = new UpdateService((state) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(UPDATE_STATE, state)
+      }
+    })
+    updateService.init()
+    const untrusted = (event: Electron.IpcMainInvokeEvent): boolean =>
+      !isTrustedFrame(event.senderFrame?.url ?? '')
+    ipcMain.handle(UPDATE_STATE, (event) => (untrusted(event) ? null : updateService!.current))
+    ipcMain.handle(UPDATE_CHECK, async (event) =>
+      untrusted(event) ? null : updateService!.checkForUpdates()
+    )
+    ipcMain.handle(UPDATE_DOWNLOAD, async (event) =>
+      untrusted(event) ? null : updateService!.downloadUpdate()
+    )
+    ipcMain.handle(UPDATE_INSTALL, (event) => {
+      if (untrusted(event)) return
+      updateService!.installUpdate()
+    })
     mainWindow = createMainWindow()
+    void updateService?.checkForUpdates()
   })
 
   app.on('window-all-closed', () => {

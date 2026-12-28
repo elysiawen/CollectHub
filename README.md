@@ -102,6 +102,17 @@ To publish a new version:
 2. Commit and push to `main`.
 3. Create and push the tag, e.g. `git tag -a v1.0.1 -m "CollectHub v1.0.1" && git push origin v1.0.1`.
 
+### Auto update
+
+Packaged builds check GitHub Releases for updates once on launch (Settings → 软件更新 also has a manual check button).
+The workflow uploads the update manifests (`latest*.yml`) and `.blockmap` files needed by `electron-updater`.
+
+- **Windows**: supported for the NSIS installer build.
+- **Linux**: supported for AppImage; `.deb` users update manually.
+- **macOS**: automatic updates require a signed and notarized app; unsigned builds show a link to the Releases page instead.
+
+The first release that contains `latest*.yml` assets is required before auto-update can work.
+
 ### App icon
 
 The vector master is `build/icon.svg`; `build/icon.png` (1024×1024) and `build/icon.ico`
@@ -135,6 +146,7 @@ CollectHub keeps online account data and the local library in two separate SQLit
 - **Online database** (app state): `<Electron userData>/collecthub.db`
   - Accounts, likes/favorites collections, works, folders, preferences, settings, playback progress, and download tasks/history.
   - On Windows this is typically `%APPDATA%/collecthub-desktop/collecthub.db`.
+  - Development builds (`pnpm dev`, unpackaged) use a separate `%APPDATA%/collecthub-desktop-dev` directory, so test data never mixes with an installed release.
 - **Local library database** (local file catalog): inside the download root, named `local-library.db`
   - Example: if your download root is `F:\ce`, the local database is `F:\ce\local-library.db`.
   - Contains only local file records: downloaded works and their metadata, file paths, tags, and library groups.

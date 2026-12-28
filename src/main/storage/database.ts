@@ -33,8 +33,8 @@ import { LOCAL_STORAGE_METHODS, type PreferencesUpdate, type WorkSeed } from './
 import { AppError } from '../errors'
 import { DownloadStore } from './downloads'
 
-const SCHEMA_VERSION = 5
-const LOCAL_SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 1
+const LOCAL_SCHEMA_VERSION = 1
 const validCursor = (cursor: string): boolean => /^[A-Za-z0-9_=\-+/:.]{1,300}$/.test(cursor)
 
 const workYear = "CAST(strftime('%Y',w.publishedAt,'unixepoch','localtime') AS INTEGER)"

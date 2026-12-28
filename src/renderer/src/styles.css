@@ -483,6 +483,7 @@ textarea {
   cursor: pointer;
   transition: all 0.15s ease;
   white-space: nowrap;
+  text-decoration: none;
 }
 .btn:hover:not(:disabled) {
   border-color: var(--border-strong);
@@ -1441,6 +1442,20 @@ textarea.input {
   font-size: 12px;
   line-height: 1.65;
   margin: 8px 0 0;
+}
+.update-progress {
+  margin-top: 8px;
+  height: 6px;
+  width: min(360px, 100%);
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.update-progress > div {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.2s ease;
 }
 .setting-row {
   display: flex;

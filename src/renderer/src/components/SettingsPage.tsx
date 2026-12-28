@@ -7,11 +7,12 @@ import {
   Keyboard,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Sun,
   Trash2
 } from 'lucide-react'
-import type { AppPreferences, Diagnostics, Snapshot } from '../../../shared/contracts'
+import type { AppPreferences, Diagnostics, Snapshot, UpdateState } from '../../../shared/contracts'
 import {
   keyLabel,
   playbackRates,
@@ -57,6 +58,22 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
   const [recording, setRecording] = useState<ShortcutAction | null>(null)
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null)
   const [cleanConfirm, setCleanConfirm] = useState(false)
+  const [update, setUpdate] = useState<UpdateState | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.collecthub.updater
+      .state()
+      .then((state) => {
+        if (alive && state) setUpdate(state)
+      })
+      .catch(() => undefined)
+    const off = window.collecthub.updater.onState((state) => setUpdate(state))
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
 
   const savePatch = async (patch: SettingsPatch): Promise<boolean> => {
     try {
@@ -178,6 +195,25 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
     } catch (error) {
       setCleanConfirm(false)
       notify(errorMessage(error, '清理过期数据失败。'), 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const runUpdate = async (action: 'check' | 'download' | 'install') => {
+    try {
+      if (action === 'install') {
+        await window.collecthub.updater.install()
+        return
+      }
+      setBusy('update')
+      const next =
+        action === 'check'
+          ? await window.collecthub.updater.check()
+          : await window.collecthub.updater.download()
+      if (next) setUpdate(next)
+    } catch (error) {
+      notify(errorMessage(error, '更新操作失败。'), 'error')
     } finally {
       setBusy(null)
     }
@@ -444,6 +480,67 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
                 </button>
               </div>
             ))}
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="settings-section-head">
+            <h2>
+              <span className="section-icon">
+                <RefreshCw size={15} />
+              </span>
+              软件更新
+            </h2>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-label">
+              <b>当前版本 v{snapshot.version}</b>
+              <small>
+                {update?.message ??
+                  '从 GitHub Releases 获取新版本；检查更新会联网读取发布信息。'}
+              </small>
+              {update?.status === 'downloading' && update.percent != null ? (
+                <div className="update-progress">
+                  <div style={{ width: `${update.percent}%` }} />
+                </div>
+              ) : null}
+            </div>
+            <div className="setting-control">
+              {update?.status === 'available' ? (
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={busy === 'update'}
+                  onClick={() => void runUpdate('download')}
+                >
+                  <Download size={14} /> 下载 v{update.version}
+                </button>
+              ) : update?.status === 'downloaded' ? (
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void runUpdate('install')}
+                >
+                  <RefreshCw size={14} /> 重启并安装
+                </button>
+              ) : update?.status === 'disabled' ? (
+                <a
+                  className="btn btn-sm"
+                  href="https://github.com/elysiawen/CollectHub/releases"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  打开发布页面
+                </a>
+              ) : (
+                <button
+                  className="btn btn-sm"
+                  disabled={busy === 'update' || update?.status === 'checking'}
+                  onClick={() => void runUpdate('check')}
+                >
+                  <RefreshCw size={14} /> {update?.status === 'checking' ? '检查中…' : '检查更新'}
+                </button>
+              )}
+            </div>
           </div>
         </section>
 
