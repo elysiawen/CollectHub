@@ -4,7 +4,7 @@ import { AppError } from '../errors'
 import { sqliteFailure } from './sqlite-policy'
 
 try {
-  const store = new Store(workerData.file)
+  const store = new Store(workerData.file, workerData.mode === 'local' ? 'local' : 'online')
   parentPort!.on('message', ({ id, method, input }) => {
     try {
       const data = store.call(method, input)

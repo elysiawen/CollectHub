@@ -7,6 +7,7 @@ import { parseResponse } from './parse'
 import { quietMediaScript } from './page-media'
 import { pageStateScript, type PageState } from './page-state'
 import type { AttentionEvent } from '../types'
+import { CHROME_USER_AGENT } from '../user-agent'
 
 const allowedPage = (value: string): boolean => {
   try {
@@ -128,6 +129,7 @@ export class DouyinEngine {
   private partition(accountId: string): Electron.Session {
     const partition = session.fromPartition(`persist:collecthub-${accountId}`)
     if (!guardedSessions.has(partition)) {
+      partition.setUserAgent(CHROME_USER_AGENT)
       partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
       partition.setPermissionCheckHandler(() => false)
       partition.on('will-download', (event) => event.preventDefault())

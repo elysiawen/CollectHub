@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Store } from '../../src/main/storage/database'
 import type {
@@ -20,27 +20,73 @@ import type {
   Work
 } from '../../src/shared/contracts'
 import type { DownloadFileSpec, DownloadItemMetaInput } from '../../src/main/storage/protocol'
+import { LOCAL_STORAGE_METHODS } from '../../src/main/storage/protocol'
 
 const REMOTE_ID = 'MS4wLjABAAAA_abcdefgh'
 const dirs: string[] = []
-const stores: Store[] = []
+const stores: TestStore[] = []
 
-function createStore(): Store {
+class TestStore {
+  readonly online: Store
+  readonly local: Store
+
+  constructor(dir: string) {
+    this.online = new Store(join(dir, 'online.sqlite'), 'online')
+    this.local = new Store(join(dir, 'local.sqlite'), 'local')
+    this.local.call('localRootSet', { root: resolve('/data/media') })
+  }
+
+  call(method: string, input?: any): any {
+    if (method === 'query') {
+      const page = this.online.call('query', input) as LibraryPage
+      const keys = new Set(
+        this.local.call('downloadedOf', {
+          items: page.items.map((work) => ({ platform: work.platform, workId: work.id }))
+        }) as string[]
+      )
+      page.items = page.items.map((work) => ({
+        ...work,
+        downloaded: keys.has(`${work.platform}:${work.id}`)
+      }))
+      return page
+    }
+    if (method === 'downloadItemDetail') {
+      const detail = this.local.call(method, input) as {
+        progress: unknown
+      } | null
+      if (detail) {
+        detail.progress = this.online.call('playbackPosition', {
+          platform: input.platform,
+          workId: input.workId
+        })
+      }
+      return detail
+    }
+    if (LOCAL_STORAGE_METHODS.has(method)) return this.local.call(method, input ?? {})
+    return this.online.call(method, input)
+  }
+
+  close(): void {
+    for (const store of [this.local, this.online]) {
+      try {
+        store.call('close')
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+}
+
+function createStore(): TestStore {
   const dir = mkdtempSync(join(tmpdir(), 'collecthub-test-'))
   dirs.push(dir)
-  const store = new Store(join(dir, 'test.sqlite'))
+  const store = new TestStore(dir)
   stores.push(store)
   return store
 }
 
 afterEach(() => {
-  for (const store of stores.splice(0)) {
-    try {
-      store.call('close')
-    } catch {
-      /* already closed */
-    }
-  }
+  for (const store of stores.splice(0)) store.close()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -60,7 +106,7 @@ function makeWork(id: string, title: string, publishedAt: number): Work {
   }
 }
 
-function setupAccount(store: Store): string {
+function setupAccount(store: TestStore): string {
   const accountId = randomUUID()
   store.call('createAccount', { id: accountId, platform: 'douyin', name: '主号', now: Date.now() })
   const bound = store.call('bindAccount', {
@@ -117,6 +163,8 @@ describe('Store accounts and preferences', () => {
     ).toThrow(/快捷键不能重复/)
     store.call('deleteAccount', { accountId })
     expect(store.call('accounts')).toEqual([])
+    expect(store.call('setting', { key: `likeSeq:${accountId}` })).toBeNull()
+    expect(store.call('setting', { key: 'activeAccountId' })).toBeNull()
   })
 })
 
@@ -552,7 +600,6 @@ describe('Store download library', () => {
     videoBitrate: 5000,
     videoCodec: 'H.265',
     qualityLabel: '原画 1080p 60fps H.265',
-    dirPath: '/data/media/douyin/999900001111/101',
     tags: ['旅行', '美食']
   }
 
@@ -561,7 +608,7 @@ describe('Store download library', () => {
       kind: 'video',
       indexNo: 0,
       fileName: 'video.mp4',
-      filePath: '/data/media/douyin/999900001111/101/video.mp4',
+      filePath: join(resolve('/data/media'), 'douyin', '999900001111', '101', 'video.mp4'),
       mimeType: 'video/mp4',
       sizeBytes: 1000,
       width: 1920,
@@ -571,7 +618,7 @@ describe('Store download library', () => {
       kind: 'cover',
       indexNo: 0,
       fileName: 'cover.jpg',
-      filePath: '/data/media/douyin/999900001111/101/cover.jpg',
+      filePath: join(resolve('/data/media'), 'douyin', '999900001111', '101', 'cover.jpg'),
       mimeType: 'image/jpeg',
       sizeBytes: 100,
       width: null,
@@ -604,9 +651,9 @@ describe('Store download library', () => {
       platform: 'douyin',
       source: 'likes',
       items: [
-        { platform: 'douyin', workId: '101' },
-        { platform: 'douyin', workId: '102' },
-        { platform: 'douyin', workId: '101' }
+        { platform: 'douyin', workId: '101', title: '第一条' },
+        { platform: 'douyin', workId: '102', title: '第二条' },
+        { platform: 'douyin', workId: '101', title: '第一条' }
       ],
       now
     }) as DownloadTask
@@ -633,7 +680,7 @@ describe('Store download library', () => {
     expect(saved.map((file) => file.kind)).toEqual(['video', 'cover'])
     expect(saved[0]).toMatchObject({
       fileName: 'video.mp4',
-      filePath: '/data/media/douyin/999900001111/101/video.mp4',
+      filePath: join(resolve('/data/media'), 'douyin', '999900001111', '101', 'video.mp4'),
       status: 'pending',
       downloadedBytes: 0,
       url: null
@@ -660,7 +707,7 @@ describe('Store download library', () => {
     store.call('downloadFileComplete', {
       fileId: saved[0]!.id,
       fileName: 'video.mp4',
-      filePath: '/data/media/douyin/999900001111/101/video.mp4',
+      filePath: join(resolve('/data/media'), 'douyin', '999900001111', '101', 'video.mp4'),
       mimeType: 'video/mp4',
       sizeBytes: 1000,
       now
@@ -686,7 +733,9 @@ describe('Store download library', () => {
       ]
     }) as DownloadFileInfo[]
     const videoFile = resaved.find((file) => file.kind === 'video')!
-    expect(videoFile.filePath).toBe('/data/media/douyin/999900001111/101/video.mp4')
+    expect(videoFile.filePath).toBe(
+      join(resolve('/data/media'), 'douyin', '999900001111', '101', 'video.mp4')
+    )
     expect(videoFile.sizeBytes).toBe(1000)
     expect(videoFile.status).toBe('completed')
     const coverFile = resaved.find((file) => file.kind === 'cover')!
@@ -753,7 +802,7 @@ describe('Store download library', () => {
       platform: 'douyin',
       workId: '101'
     }) as DownloadItemDetail
-    expect(detail.accountName).toBe('主号')
+    expect(detail.accountName).toBeNull()
     expect(detail.progress).toEqual({ seconds: 12.5, slide: 0, musicSeconds: 3 })
     expect(detail.files).toHaveLength(2)
 
@@ -761,10 +810,10 @@ describe('Store download library', () => {
       dirPath: string
       filePaths: string[]
     }
-    expect(deleted.dirPath).toBe('/data/media/douyin/999900001111/101')
+    expect(deleted.dirPath).toBe(join(resolve('/data/media'), 'douyin', '999900001111', '101'))
     expect(deleted.filePaths.sort()).toEqual([
-      '/data/media/douyin/999900001111/101/cover.jpg',
-      '/data/media/douyin/999900001111/101/video.mp4'
+      join(resolve('/data/media'), 'douyin', '999900001111', '101', 'cover.jpg'),
+      join(resolve('/data/media'), 'douyin', '999900001111', '101', 'video.mp4')
     ])
     expect(store.call('downloadItem', { platform: 'douyin', workId: '101' })).toBeNull()
   })

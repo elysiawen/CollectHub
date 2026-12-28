@@ -203,4 +203,10 @@ export class FavoritesService {
     this.active.clear()
     this.deps.adapter.cancel()
   }
+
+  cancelAccount(accountId: string): void {
+    if (!this.active.has(accountId)) return
+    this.active.delete(accountId)
+    this.deps.adapter.cancel(accountId)
+  }
 }

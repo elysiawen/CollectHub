@@ -69,6 +69,7 @@ export const commands = {
   login: z.object({ accountId: idSchema }),
   cancelAuth: z.object({}),
   probeAccount: z.object({ accountId: idSchema }),
+  openAccountBrowser: z.object({ accountId: idSchema }),
 
   query: querySchema,
   matchingWorks: filterSchema,
@@ -105,6 +106,7 @@ export const commands = {
   preferences: z.object({ patch: preferencesPatchSchema }),
   theme: z.object({ theme: themeSchema }),
   chooseDownloadRoot: z.object({}),
+  importLocalLibrary: z.object({}),
   openFolder: z.object({
     target: z.enum(['data', 'download', 'work']),
     platform: platformSchema.optional(),
@@ -137,6 +139,7 @@ export const commands = {
   }),
   playerSession: z.object({ sessionId: z.string().uuid() }),
   diagnostics: z.object({}),
+  cleanExpiredData: z.object({}),
 
   downloadStart: z.object({
     accountId: idSchema,
@@ -441,6 +444,7 @@ export interface Snapshot {
   preferences: AppPreferences
   libraryRevision: number
   downloadRoot: string | null
+  localDatabasePath: string | null
   version: string
 }
 
@@ -462,6 +466,13 @@ export interface Outputs {
   login: null
   cancelAuth: null
   probeAccount: Account
+  openAccountBrowser: null
+  cleanExpiredData: {
+    removed: number
+    freedBytes: number
+    failed: number
+    settingsCleaned: number
+  }
   query: LibraryPage
   matchingWorks: Work[]
   collectionStart: CollectionTask
@@ -475,6 +486,12 @@ export interface Outputs {
   preferences: AppPreferences
   theme: null
   chooseDownloadRoot: { path: string } | null
+  importLocalLibrary: {
+    path: string
+    items: number
+    files: number
+    folders: number
+  } | null
   openFolder: null
   copyWorkLink: null
   copyAuthorLink: null

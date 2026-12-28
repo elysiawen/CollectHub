@@ -3,6 +3,7 @@ import type { EngineState, EngineStatus } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type { AttentionEvent } from '../types'
 import type { XhsListSnapshot } from './parse'
+import { CHROME_USER_AGENT } from '../user-agent'
 
 type Obj = Record<string, any>
 
@@ -312,6 +313,7 @@ export class XiaohongshuEngine {
   private partition(accountId: string): Electron.Session {
     const partition = session.fromPartition(`persist:collecthub-${accountId}`)
     if (!guardedSessions.has(partition)) {
+      partition.setUserAgent(CHROME_USER_AGENT)
       partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
       partition.setPermissionCheckHandler(() => false)
       partition.on('will-download', (event) => event.preventDefault())

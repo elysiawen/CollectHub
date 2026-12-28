@@ -25,7 +25,8 @@ export function FavoritesPage(props: {
 }) {
   const { snapshot, account, notify, onPlay, onOpenAccountDialog } = props
   const accountId = account?.id ?? null
-  const task = accountId ? snapshot.favorites : null
+  const task =
+    accountId && snapshot.favorites?.accountId === accountId ? snapshot.favorites : null
   const [folders, setFolders] = useState<FavoriteFolder[]>([])
   const [totalAll, setTotalAll] = useState(0)
   const [folderId, setFolderId] = useState<string | null>(null)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LogIn, Pencil, Plus, RefreshCw, Trash2, Users } from 'lucide-react'
+import { Globe, LogIn, Pencil, Plus, RefreshCw, Trash2, Users } from 'lucide-react'
 import type { Account, Snapshot } from '../../../shared/contracts'
 import { platformLabel } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
@@ -31,6 +31,14 @@ export function AccountsPage(props: {
       props.notify(errorMessage(error, '刷新账号资料失败。'), 'error')
     } finally {
       setRefreshingId(null)
+    }
+  }
+
+  const openBrowser = async (account: Account) => {
+    try {
+      await call('openAccountBrowser', { accountId: account.id })
+    } catch (error) {
+      props.notify(errorMessage(error, '打开内置浏览器失败。'), 'error')
     }
   }
   const accountIds = snapshot.accounts.map((account) => account.id).join(',')
@@ -78,7 +86,7 @@ export function AccountsPage(props: {
         <div>
           <h1 className="page-title">账户管理</h1>
           <p className="page-sub">
-            管理多平台账号。每个账号会在左侧以「平台 · 用户名」显示，展开即可查看该账号的喜欢与收藏；本地库与下载任务由所有账号共享。
+            管理多平台账号。每个账号会在左侧以「平台 · 用户名」显示，展开即可查看该账号的喜欢与收藏；已登录账号可打开内置浏览器浏览平台网页；本地库与下载任务由所有账号共享。
           </p>
         </div>
         <div className="header-actions">
@@ -147,37 +155,49 @@ export function AccountsPage(props: {
                 </div>
 
                 <div className="account-card-actions">
-                  <button
-                    className="btn btn-sm btn-primary"
-                    onClick={() => props.onLogin(account)}
-                    title={account.remoteId ? '重新登录该账号' : '登录该账号'}
-                  >
-                    <LogIn size={14} /> {account.remoteId ? '重新登录' : '登录'}
-                  </button>
-                  <button
-                    className="btn btn-sm"
-                    disabled={!account.remoteId || refreshingId === account.id}
-                    onClick={() => void refreshProfile(account)}
-                    title="刷新头像、昵称与核验时间"
-                  >
-                    <RefreshCw size={14} className={refreshingId === account.id ? 'spin' : ''} />{' '}
-                    {refreshingId === account.id ? '刷新中…' : '刷新资料'}
-                  </button>
-                  <span style={{ flex: 1 }} />
-                  <button
-                    className="icon-btn sm"
-                    title="重命名账号"
-                    onClick={() => props.onRename(account)}
-                  >
-                    <Pencil size={13} />
-                  </button>
-                  <button
-                    className="btn btn-sm btn-danger"
-                    title="删除账号"
-                    onClick={() => props.onRemove(account)}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  <div className="account-card-actions-main">
+                    <button
+                      className={`btn btn-sm ${account.remoteId ? '' : 'btn-primary'}`}
+                      onClick={() => props.onLogin(account)}
+                      title={account.remoteId ? '重新登录该账号' : '登录该账号'}
+                    >
+                      <LogIn size={14} /> {account.remoteId ? '重新登录' : '登录'}
+                    </button>
+                    <button
+                      className={`btn btn-sm ${account.remoteId ? 'btn-primary' : ''}`}
+                      disabled={!account.remoteId}
+                      onClick={() => void openBrowser(account)}
+                      title={account.remoteId ? '使用该账号打开内置浏览器浏览平台网页' : '请先登录该账号'}
+                    >
+                      <Globe size={14} /> 打开浏览器
+                    </button>
+                  </div>
+                  <div className="account-card-actions-sub">
+                    <button
+                      className="btn btn-sm"
+                      disabled={!account.remoteId || refreshingId === account.id}
+                      onClick={() => void refreshProfile(account)}
+                      title="刷新头像、昵称与核验时间"
+                    >
+                      <RefreshCw size={14} className={refreshingId === account.id ? 'spin' : ''} />{' '}
+                      {refreshingId === account.id ? '刷新中…' : '刷新资料'}
+                    </button>
+                    <span className="account-card-actions-spacer" />
+                    <button
+                      className="btn btn-sm"
+                      title="重命名账号"
+                      onClick={() => props.onRename(account)}
+                    >
+                      <Pencil size={13} /> 重命名
+                    </button>
+                    <button
+                      className="btn btn-sm btn-danger"
+                      title="删除账号"
+                      onClick={() => props.onRemove(account)}
+                    >
+                      <Trash2 size={13} /> 删除
+                    </button>
+                  </div>
                 </div>
                 {active ? <span className="account-card-current">当前选中</span> : null}
               </div>

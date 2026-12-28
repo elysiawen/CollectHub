@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  AppWindow,
   Database,
   Download,
   FolderOpen,
@@ -7,7 +8,8 @@ import {
   Moon,
   Palette,
   RotateCcw,
-  Sun
+  Sun,
+  Trash2
 } from 'lucide-react'
 import type { AppPreferences, Diagnostics, Snapshot } from '../../../shared/contracts'
 import {
@@ -19,11 +21,14 @@ import {
   type ShortcutAction
 } from '../../../shared/preferences'
 import { call, errorMessage } from '../api'
+import { formatBytes } from '../format'
+import { Dialog } from './Dialog'
 
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
 
 interface SettingsPatch {
   downloadContent?: Partial<AppPreferences['downloadContent']>
+  closeToTray?: boolean
   playback?: {
     speed?: number
     continuous?: boolean
@@ -51,6 +56,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [recording, setRecording] = useState<ShortcutAction | null>(null)
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null)
+  const [cleanConfirm, setCleanConfirm] = useState(false)
 
   const savePatch = async (patch: SettingsPatch): Promise<boolean> => {
     try {
@@ -142,12 +148,47 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
     if (ok) notify('已恢复默认快捷键。', 'success')
   }
 
+  const cleanExpired = async () => {
+    setBusy('cleanup')
+    try {
+      const result = await call('cleanExpiredData', {})
+      setCleanConfirm(false)
+      const parts: string[] = []
+      if (result.removed > 0)
+        parts.push(`清理 ${result.removed} 个过期账号分区，释放 ${formatBytes(result.freedBytes)}`)
+      if (result.settingsCleaned > 0)
+        parts.push(`清理 ${result.settingsCleaned} 项过期账号设置`)
+      const summary = parts.join('；')
+      if (result.failed > 0) {
+        if (summary) {
+          notify(
+            `已${summary}；另有 ${result.failed} 个过期分区暂时无法删除，请重启应用后再试。`,
+            'info'
+          )
+        } else {
+          notify(`${result.failed} 个过期分区暂时无法删除，请重启应用后再试。`, 'error')
+        }
+        return
+      }
+      if (summary) {
+        notify(`已${summary}。`, 'success')
+      } else {
+        notify('没有发现可清理的过期数据。', 'info')
+      }
+    } catch (error) {
+      setCleanConfirm(false)
+      notify(errorMessage(error, '清理过期数据失败。'), 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <div className="page">
       <div className="page-header">
         <div>
           <h1 className="page-title">设置</h1>
-          <p className="page-sub">下载目录、下载内容、外观与播放默认值，以及播放器快捷键。</p>
+          <p className="page-sub">下载目录、下载内容、窗口行为、外观与播放默认值，以及播放器快捷键。</p>
         </div>
       </div>
 
@@ -165,7 +206,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
           <div className="setting-row">
             <div className="setting-label">
               <b>下载根目录</b>
-              <small>首次启动时选择；所有平台文件按 平台/作者id/作品id/ 存放。</small>
+              <small>首次启动时选择；文件按 平台/作者id/作品id/ 存放，本地库数据库保存在该目录下的 local-library.db。</small>
             </div>
             <div className="setting-control">
               <div
@@ -210,6 +251,39 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
                   </label>
                 )
               })}
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="settings-section-head">
+            <h2>
+              <span className="section-icon">
+                <AppWindow size={15} />
+              </span>
+              窗口
+            </h2>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-label">
+              <b>关闭按钮最小化到托盘</b>
+              <small>开启后点击窗口关闭按钮会隐藏到系统托盘；可从托盘图标恢复窗口或退出应用。</small>
+            </div>
+            <div className="setting-control">
+              <span className="muted" style={{ fontSize: 12 }}>
+                {prefs.closeToTray ? '已开启' : '已关闭'}
+              </span>
+              <label className="switch" title="关闭按钮最小化到托盘">
+                <input
+                  type="checkbox"
+                  checked={prefs.closeToTray}
+                  onChange={(event) => void savePatch({ closeToTray: event.target.checked })}
+                />
+                <span className="switch-track">
+                  <span className="switch-thumb" />
+                </span>
+              </label>
             </div>
           </div>
         </section>
@@ -399,6 +473,24 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
 
           <div className="setting-row">
             <div className="setting-label">
+              <b>清理过期数据</b>
+              <small>
+                删除已删除账号遗留的浏览器分区数据与缓存（Partitions 中不再使用的账号目录），不会影响当前账号和已下载文件。
+              </small>
+            </div>
+            <div className="setting-control">
+              <button
+                className="btn btn-sm"
+                disabled={busy === 'cleanup'}
+                onClick={() => setCleanConfirm(true)}
+              >
+                <Trash2 size={14} /> {busy === 'cleanup' ? '清理中…' : '清理过期数据'}
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-label">
               <b>版本与运行时</b>
               <small>排查问题时可将这些信息反馈给开发者。</small>
             </div>
@@ -449,6 +541,20 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
           ) : null}
         </section>
       </div>
+
+      {cleanConfirm ? (
+        <Dialog
+          variant="confirm"
+          title="清理过期数据"
+          danger
+          confirmLabel="开始清理"
+          busy={busy === 'cleanup'}
+          onConfirm={() => void cleanExpired()}
+          onClose={() => setCleanConfirm(false)}
+        >
+          将删除已删除账号在 Partitions 中遗留的浏览器分区目录（包括残留的 Cookie、缓存等），清理后无法恢复；当前账号和已下载文件不受影响。若某些文件仍被占用，可能需要重启应用后再清理。
+        </Dialog>
+      ) : null}
     </div>
   )
 }

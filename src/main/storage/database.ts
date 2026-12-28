@@ -27,18 +27,21 @@ import {
   themeSchema,
   type AppPreferences
 } from '../../shared/preferences'
-import type { PreferencesUpdate } from './protocol'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { LOCAL_STORAGE_METHODS, type PreferencesUpdate, type WorkSeed } from './protocol'
 import { AppError } from '../errors'
 import { DownloadStore } from './downloads'
 
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 5
+const LOCAL_SCHEMA_VERSION = 5
 const validCursor = (cursor: string): boolean => /^[A-Za-z0-9_=\-+/:.]{1,300}$/.test(cursor)
 
 const workYear = "CAST(strftime('%Y',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
 const workMonth = "CAST(strftime('%m',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
 const validWorkYear = `${workYear} BETWEEN ${MIN_LIBRARY_YEAR} AND ${MAX_LIBRARY_YEAR}`
 
-const schema = `
+const onlineSchema = `
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE accounts (
@@ -189,81 +192,6 @@ CREATE TABLE playback_progress (
   PRIMARY KEY(platform, workId)
 );
 
-CREATE TABLE download_items (
-  platform TEXT NOT NULL,
-  workId TEXT NOT NULL,
-  title TEXT NOT NULL DEFAULT '',
-  author TEXT NOT NULL DEFAULT '',
-  authorId TEXT NOT NULL DEFAULT '',
-  authorSecUid TEXT,
-  publishedAt INTEGER NOT NULL DEFAULT 0,
-  coverUrl TEXT,
-  mediaType TEXT NOT NULL DEFAULT 'video',
-  isLive INTEGER NOT NULL DEFAULT 0,
-  durationMs INTEGER,
-  likeCount INTEGER,
-  commentCount INTEGER,
-  collectCount INTEGER,
-  shareCount INTEGER,
-  sourceUrl TEXT,
-  sourceAccountId TEXT,
-  sourceType TEXT,
-  status TEXT NOT NULL,
-  dirPath TEXT,
-  totalFiles INTEGER NOT NULL DEFAULT 0,
-  completedFiles INTEGER NOT NULL DEFAULT 0,
-  totalBytes INTEGER NOT NULL DEFAULT 0,
-  downloadedBytes INTEGER NOT NULL DEFAULT 0,
-  videoWidth INTEGER,
-  videoHeight INTEGER,
-  videoFps INTEGER,
-  videoBitrate INTEGER,
-  videoCodec TEXT,
-  qualityLabel TEXT,
-  errorReason TEXT,
-  createdAt INTEGER NOT NULL,
-  updatedAt INTEGER NOT NULL,
-  completedAt INTEGER,
-  PRIMARY KEY(platform, workId)
-);
-CREATE INDEX download_items_updated ON download_items(updatedAt DESC, workId DESC);
-CREATE INDEX download_items_published ON download_items(publishedAt DESC, workId DESC);
-
-CREATE TABLE download_files (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  platform TEXT NOT NULL,
-  workId TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  indexNo INTEGER NOT NULL DEFAULT 0,
-  fileName TEXT NOT NULL,
-  filePath TEXT NOT NULL,
-  mimeType TEXT,
-  sizeBytes INTEGER,
-  downloadedBytes INTEGER NOT NULL DEFAULT 0,
-  width INTEGER,
-  height INTEGER,
-  status TEXT NOT NULL,
-  error TEXT,
-  createdAt INTEGER NOT NULL,
-  completedAt INTEGER
-);
-CREATE UNIQUE INDEX download_files_key ON download_files(platform, workId, kind, indexNo);
-
-CREATE TABLE download_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL UNIQUE);
-CREATE TABLE download_members (
-  folderId INTEGER NOT NULL REFERENCES download_folders(id) ON DELETE CASCADE,
-  platform TEXT NOT NULL,
-  workId TEXT NOT NULL,
-  PRIMARY KEY(folderId, platform, workId)
-);
-CREATE INDEX download_members_work ON download_members(platform, workId);
-CREATE TABLE download_tags (
-  platform TEXT NOT NULL,
-  workId TEXT NOT NULL,
-  tag TEXT NOT NULL,
-  PRIMARY KEY(platform, workId, tag)
-);
-
 CREATE TABLE download_tasks (
   id TEXT PRIMARY KEY,
   accountId TEXT NOT NULL,
@@ -296,6 +224,100 @@ CREATE TABLE download_task_items (
   UNIQUE(taskId, position)
 );
 `
+
+const localSchema = `
+CREATE TABLE local_items (
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  authorId TEXT NOT NULL DEFAULT '',
+  authorSecUid TEXT,
+  publishedAt INTEGER NOT NULL DEFAULT 0,
+  coverUrl TEXT,
+  mediaType TEXT NOT NULL DEFAULT 'video',
+  isLive INTEGER NOT NULL DEFAULT 0,
+  durationMs INTEGER,
+  likeCount INTEGER,
+  commentCount INTEGER,
+  collectCount INTEGER,
+  shareCount INTEGER,
+  sourceUrl TEXT,
+  sourceAccountId TEXT,
+  sourceType TEXT,
+  status TEXT NOT NULL,
+  totalFiles INTEGER NOT NULL DEFAULT 0,
+  completedFiles INTEGER NOT NULL DEFAULT 0,
+  totalBytes INTEGER NOT NULL DEFAULT 0,
+  downloadedBytes INTEGER NOT NULL DEFAULT 0,
+  videoWidth INTEGER,
+  videoHeight INTEGER,
+  videoFps INTEGER,
+  videoBitrate INTEGER,
+  videoCodec TEXT,
+  qualityLabel TEXT,
+  errorReason TEXT,
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL,
+  completedAt INTEGER,
+  PRIMARY KEY(platform, workId)
+);
+CREATE INDEX local_items_updated ON local_items(updatedAt DESC, workId DESC);
+CREATE INDEX local_items_published ON local_items(publishedAt DESC, workId DESC);
+
+CREATE TABLE local_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  indexNo INTEGER NOT NULL DEFAULT 0,
+  fileName TEXT NOT NULL,
+  filePath TEXT NOT NULL,
+  mimeType TEXT,
+  sizeBytes INTEGER,
+  downloadedBytes INTEGER NOT NULL DEFAULT 0,
+  width INTEGER,
+  height INTEGER,
+  status TEXT NOT NULL,
+  error TEXT,
+  createdAt INTEGER NOT NULL,
+  completedAt INTEGER
+);
+CREATE UNIQUE INDEX local_files_key ON local_files(platform, workId, kind, indexNo);
+
+CREATE TABLE local_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL UNIQUE);
+CREATE TABLE local_members (
+  folderId INTEGER NOT NULL REFERENCES local_folders(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  PRIMARY KEY(folderId, platform, workId)
+);
+CREATE INDEX local_members_work ON local_members(platform, workId);
+CREATE TABLE local_tags (
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY(platform, workId, tag)
+);
+`
+
+const localTables = [
+  'local_items',
+  'local_files',
+  'local_folders',
+  'local_members',
+  'local_tags'
+] as const
+
+const localCopyColumns: Record<(typeof localTables)[number], string> = {
+  local_items:
+    'platform, workId, title, author, authorId, authorSecUid, publishedAt, coverUrl, mediaType, isLive, durationMs, likeCount, commentCount, collectCount, shareCount, sourceUrl, sourceAccountId, sourceType, status, totalFiles, completedFiles, totalBytes, downloadedBytes, videoWidth, videoHeight, videoFps, videoBitrate, videoCodec, qualityLabel, errorReason, createdAt, updatedAt, completedAt',
+  local_files:
+    'id, platform, workId, kind, indexNo, fileName, filePath, mimeType, sizeBytes, downloadedBytes, width, height, status, error, createdAt, completedAt',
+  local_folders: 'id, title',
+  local_members: 'folderId, platform, workId',
+  local_tags: 'platform, workId, tag'
+}
 
 type Row = Record<string, any>
 
@@ -337,10 +359,14 @@ function mapWork(row: Row): Work {
 
 export class Store {
   private readonly db: DatabaseSync
+  private readonly mode: 'online' | 'local'
+  private readonly file: string
   private readonly downloads: DownloadStore
   private readonly tx: <T>(action: () => T) => T
 
-  constructor(file: string) {
+  constructor(file: string, mode: 'online' | 'local' = 'online') {
+    this.mode = mode
+    this.file = resolve(file)
     this.db = new DatabaseSync(file)
     this.tx = <T>(action: () => T): T => {
       this.db.exec('BEGIN IMMEDIATE')
@@ -360,24 +386,17 @@ export class Store {
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;')
       const version = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
-      if (version.user_version > SCHEMA_VERSION)
+      const expectedVersion = mode === 'local' ? LOCAL_SCHEMA_VERSION : SCHEMA_VERSION
+      if (version.user_version > expectedVersion)
         throw new Error('Database version is newer than this application')
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
-      if (version.user_version < SCHEMA_VERSION) {
+      if (version.user_version < expectedVersion) {
         this.db.exec('BEGIN IMMEDIATE')
         try {
           if (version.user_version === 0) {
-            this.db.exec(schema)
-          } else {
-            if (version.user_version < 2) {
-              this.db.exec('ALTER TABLE works ADD COLUMN authorSecUid TEXT')
-              this.db.exec('ALTER TABLE download_items ADD COLUMN authorSecUid TEXT')
-            }
-            if (version.user_version < 3) {
-              this.db.exec('ALTER TABLE works ADD COLUMN xsecToken TEXT')
-            }
+            this.db.exec(mode === 'local' ? localSchema : onlineSchema)
           }
-          this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
+          this.db.exec(`PRAGMA user_version=${expectedVersion}`)
           this.db.exec('COMMIT')
         } catch (error) {
           try {
@@ -390,24 +409,29 @@ export class Store {
       }
       this.downloads = new DownloadStore(this.db, this.tx)
       const now = Date.now()
-      this.db
-        .prepare(
-          `UPDATE collection_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
-        )
-        .run(now)
-      this.db
-        .prepare(
-          `UPDATE saved_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
-        )
-        .run(now)
-      this.db
-        .prepare(
-          `UPDATE download_tasks SET status='paused', errorReason='应用退出或中断；可继续已下载的进度。', updatedAt=? WHERE status IN ('waiting','running')`
-        )
-        .run(now)
-      this.db.prepare(`UPDATE download_task_items SET status='pending' WHERE status='inflight'`).run()
-      this.db.prepare(`UPDATE download_files SET status='pending' WHERE status='downloading'`).run()
-      this.db.prepare(`UPDATE download_items SET status='stopped', updatedAt=? WHERE status='downloading'`).run(now)
+      if (mode === 'local') {
+        this.db.prepare(`UPDATE local_files SET status='pending' WHERE status='downloading'`).run()
+        this.db
+          .prepare(`UPDATE local_items SET status='stopped', updatedAt=? WHERE status='downloading'`)
+          .run(now)
+      } else {
+        this.db
+          .prepare(
+            `UPDATE collection_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
+          )
+          .run(now)
+        this.db
+          .prepare(
+            `UPDATE saved_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
+          )
+          .run(now)
+        this.db
+          .prepare(
+            `UPDATE download_tasks SET status='paused', errorReason='应用退出或中断；可继续已下载的进度。', updatedAt=? WHERE status IN ('waiting','running')`
+          )
+          .run(now)
+        this.db.prepare(`UPDATE download_task_items SET status='pending' WHERE status='inflight'`).run()
+      }
     } catch (error) {
       this.db.close()
       throw error
@@ -506,11 +530,24 @@ export class Store {
   }
 
   deleteAccount(input: { accountId: string }): null {
-    const account = this.account(input.accountId)
-    this.db.prepare('DELETE FROM accounts WHERE id=?').run(input.accountId)
-    if (this.setting(`activeAccount:${account.platform}`) === input.accountId)
-      this.deleteSetting(`activeAccount:${account.platform}`)
-    return null
+    this.account(input.accountId)
+    return this.tx(() => {
+      this.db.prepare('DELETE FROM accounts WHERE id=?').run(input.accountId)
+      this.deleteSetting(`likeSeq:${input.accountId}`)
+      const activeAccountId = this.setting('activeAccountId')
+      if (activeAccountId === input.accountId) {
+        const next = this.row('SELECT id FROM accounts ORDER BY createdAt ASC, id ASC LIMIT 1')
+        if (next) this.setSetting('activeAccountId', String(next.id))
+        else this.deleteSetting('activeAccountId')
+      }
+      this.db
+        .prepare(
+          'DELETE FROM download_task_items WHERE taskId IN (SELECT id FROM download_tasks WHERE accountId=?)'
+        )
+        .run(input.accountId)
+      this.db.prepare('DELETE FROM download_tasks WHERE accountId=?').run(input.accountId)
+      return null
+    })
   }
 
   bindAccount(input: {
@@ -563,7 +600,12 @@ export class Store {
     const playback = parsed.success
       ? parsed.data
       : playbackPreferencesSchema.parse({ ...base, shortcuts: undefined })
-    return { downloadRoot: this.setting('downloadRoot') ?? '', downloadContent, playback }
+    return {
+      downloadRoot: this.setting('downloadRoot') ?? '',
+      downloadContent,
+      playback,
+      closeToTray: this.boolSetting('window.closeToTray', false)
+    }
   }
 
   updatePreferences(patch: PreferencesUpdate): AppPreferences {
@@ -572,6 +614,8 @@ export class Store {
       if (root) this.setSetting('downloadRoot', root)
       else this.deleteSetting('downloadRoot')
     }
+    if (patch.closeToTray !== undefined)
+      this.setSetting('window.closeToTray', patch.closeToTray ? '1' : '0')
     if (patch.downloadContent) {
       for (const key of ['video', 'images', 'liveVideos', 'music', 'cover'] as const) {
         const value = patch.downloadContent[key]
@@ -1179,18 +1223,17 @@ export class Store {
   } {
     const where: string[] = []
     const params: (string | number)[] = []
-    const downloads = 'LEFT JOIN download_items d ON d.platform=w.platform AND d.workId=w.id'
     let from: string
     let firstSeen = 'ai.firstSeen'
     let likeOrder = 'ai.likeOrder'
     if (input.scope === 'likes') {
       if (!input.accountId) throw new AppError('INVALID_INPUT', '缺少账号参数。')
-      from = `FROM account_items ai JOIN works w ON w.platform=ai.platform AND w.id=ai.workId ${downloads}`
+      from = 'FROM account_items ai JOIN works w ON w.platform=ai.platform AND w.id=ai.workId'
       where.push('ai.accountId=?')
       params.push(input.accountId)
     } else if (input.scope === 'favorites') {
       if (!input.accountId) throw new AppError('INVALID_INPUT', '缺少账号参数。')
-      from = `FROM saved_items si JOIN works w ON w.platform=si.platform AND w.id=si.workId ${downloads}`
+      from = 'FROM saved_items si JOIN works w ON w.platform=si.platform AND w.id=si.workId'
       where.push('si.accountId=?')
       params.push(input.accountId)
       firstSeen = 'si.firstSeen'
@@ -1198,7 +1241,7 @@ export class Store {
     } else if (input.scope === 'folder') {
       if (!input.accountId || !input.folderId) throw new AppError('INVALID_INPUT', '缺少收藏夹参数。')
       from = `FROM saved_members sm JOIN works w ON w.platform=sm.platform AND w.id=sm.workId
-        LEFT JOIN saved_items si ON si.accountId=sm.accountId AND si.workId=sm.workId ${downloads}`
+        LEFT JOIN saved_items si ON si.accountId=sm.accountId AND si.workId=sm.workId`
       where.push('sm.accountId=?', 'sm.folderId=?')
       params.push(input.accountId, input.folderId)
       firstSeen = 'COALESCE(si.firstSeen,0)'
@@ -1228,8 +1271,6 @@ export class Store {
         return input.scope === 'likes'
           ? `ai.likeOrder DESC, ai.firstSeen DESC, w.id DESC`
           : `${firstSeen} DESC, w.id DESC`
-      case 'downloaded':
-        return `CASE WHEN d.status='completed' THEN 1 ELSE 0 END DESC, COALESCE(d.completedAt,0) DESC, w.publishedAt DESC, w.id DESC`
       default:
         return 'w.publishedAt DESC, w.id DESC'
     }
@@ -1262,7 +1303,7 @@ export class Store {
       (this.row(`SELECT count(*) AS n ${base.from} ${whereSql}`, ...params) as Row).n
     )
     const select = `SELECT w.platform, w.id, w.title, w.author, w.authorId, w.authorSecUid, w.xsecToken, w.publishedAt, w.coverUrl, w.mediaType, w.isLive, w.durationMs,
-      ${base.firstSeen} AS firstSeen, CASE WHEN d.status='completed' THEN 1 ELSE 0 END AS downloaded`
+      ${base.firstSeen} AS firstSeen`
     const order = this.orderFor(input, base.firstSeen)
     const items = this.rows(
       `${select} ${base.from} ${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`,
@@ -1286,7 +1327,7 @@ export class Store {
     this.applyTimeFilters(input, where, params)
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
     const select = `SELECT w.platform, w.id, w.title, w.author, w.authorId, w.authorSecUid, w.xsecToken, w.publishedAt, w.coverUrl, w.mediaType, w.isLive, w.durationMs,
-      ${base.firstSeen} AS firstSeen, CASE WHEN d.status='completed' THEN 1 ELSE 0 END AS downloaded`
+      ${base.firstSeen} AS firstSeen`
     const order = this.orderFor(input, base.firstSeen)
     return this.rows(`${select} ${base.from} ${whereSql} ORDER BY ${order} LIMIT 200000`, ...params).map(mapWork)
   }
@@ -1314,6 +1355,37 @@ export class Store {
     return null
   }
 
+  workSeeds(input: { items: { platform: string; workId: string }[] }): WorkSeed[] {
+    const statement = this.db.prepare(
+      `SELECT platform, id, title, author, authorId, authorSecUid, publishedAt, coverUrl, mediaType, isLive, durationMs,
+        likeCount, commentCount, collectCount, shareCount
+       FROM works WHERE platform=? AND id=?`
+    )
+    const seeds: WorkSeed[] = []
+    for (const item of input.items) {
+      const row = statement.get(item.platform, item.workId) as Row | undefined
+      if (!row) continue
+      seeds.push({
+        platform: String(row.platform),
+        workId: String(row.id),
+        title: String(row.title ?? ''),
+        author: String(row.author ?? ''),
+        authorId: String(row.authorId ?? ''),
+        authorSecUid: row.authorSecUid == null ? null : String(row.authorSecUid),
+        publishedAt: Number(row.publishedAt ?? 0),
+        coverUrl: row.coverUrl == null ? null : String(row.coverUrl),
+        mediaType: row.mediaType === 'gallery' ? 'gallery' : 'video',
+        isLive: !!row.isLive,
+        durationMs: row.durationMs == null ? null : Number(row.durationMs),
+        likeCount: row.likeCount == null ? null : Number(row.likeCount),
+        commentCount: row.commentCount == null ? null : Number(row.commentCount),
+        collectCount: row.collectCount == null ? null : Number(row.collectCount),
+        shareCount: row.shareCount == null ? null : Number(row.shareCount)
+      })
+    }
+    return seeds
+  }
+
   workListKind(input: { accountId: string; workId: string }): 'likes' | 'favorites' | null {
     if (
       this.row(
@@ -1332,6 +1404,130 @@ export class Store {
     )
       return 'likes'
     return null
+  }
+
+  // ------------------------------------------------------------ local library
+
+  localLibraryImport(input: { file: string }): {
+    items: number
+    files: number
+    folders: number
+  } {
+    if (this.mode !== 'local') throw new AppError('INVALID_COMMAND', '本地库导入只能在本地库上执行。')
+    const source = resolve(input.file)
+    if (!existsSync(source))
+      throw new AppError('INVALID_INPUT', '找不到所选本地库文件，请确认文件未被移动或删除。')
+    if (source === this.file)
+      throw new AppError('INVALID_INPUT', '当前正在使用的就是这个本地库文件，无需导入。')
+    let attached = false
+    try {
+      this.db.prepare('ATTACH DATABASE ? AS imported').run(source)
+      attached = true
+      const tables = new Set(
+        (
+          this.db
+            .prepare("SELECT name FROM imported.sqlite_master WHERE type='table'")
+            .all() as Row[]
+        ).map((row) => String(row.name))
+      )
+      for (const table of localTables) {
+        if (!tables.has(table))
+          throw new AppError('INVALID_INPUT', '所选文件不是受支持的 CollectHub 本地库数据库。')
+        const columns = localCopyColumns[table]
+          .split(',')
+          .map((column) => column.trim())
+        const present = new Set(
+          (
+            this.db.prepare(`PRAGMA imported.table_info(${table})`).all() as Row[]
+          ).map((row) => String(row.name))
+        )
+        if (columns.some((column) => !present.has(column)))
+          throw new AppError('INVALID_INPUT', '所选文件不是受支持的 CollectHub 本地库数据库。')
+      }
+      this.tx(() => {
+        for (const table of [
+          'local_members',
+          'local_folders',
+          'local_tags',
+          'local_files',
+          'local_items'
+        ] as const) {
+          this.db.exec(`DELETE FROM ${table}`)
+        }
+        this.db.exec(
+          "DELETE FROM sqlite_sequence WHERE name IN ('local_files','local_folders')"
+        )
+        for (const table of [
+          'local_items',
+          'local_folders',
+          'local_files',
+          'local_members',
+          'local_tags'
+        ] as const) {
+          const columns = localCopyColumns[table]
+          this.db.exec(
+            `INSERT INTO ${table} (${columns}) SELECT ${columns} FROM imported.${table}`
+          )
+        }
+        const now = Date.now()
+        this.db.prepare(`UPDATE local_files SET status='pending' WHERE status='downloading'`).run()
+        this.db
+          .prepare(`UPDATE local_items SET status='stopped', updatedAt=? WHERE status='downloading'`)
+          .run(now)
+      })
+      const count = (table: string): number =>
+        Number((this.row(`SELECT count(*) AS n FROM ${table}`) as Row).n)
+      return {
+        items: count('local_items'),
+        files: count('local_files'),
+        folders: count('local_folders')
+      }
+    } catch (error) {
+      if (error instanceof AppError) throw error
+      throw new AppError('INVALID_INPUT', '导入本地库失败，所选文件可能已损坏或格式不受支持。')
+    } finally {
+      if (attached) {
+        try {
+          this.db.exec('DETACH DATABASE imported')
+        } catch {
+          /* ignore detach errors */
+        }
+      }
+    }
+  }
+
+  localRootSet(input: { root: string | null }): null {
+    if (this.mode !== 'local') throw new AppError('INVALID_COMMAND', '仅本地库支持设置下载目录。')
+    this.downloads.setDownloadRoot(input.root)
+    return null
+  }
+
+  localAccountClear(input: { accountId: string }): null {
+    if (this.mode !== 'local') throw new AppError('INVALID_COMMAND', '仅本地库支持清理账号来源。')
+    this.downloads.clearAccountSource(input.accountId)
+    return null
+  }
+
+  orphanSettingsClean(input: { accountIds: string[] }): { removed: number } {
+    if (this.mode !== 'online') throw new AppError('INVALID_COMMAND', '仅在线库支持清理过期设置。')
+    const keep = new Set(input.accountIds)
+    let removed = 0
+    return this.tx(() => {
+      for (const row of this.rows("SELECT key FROM settings WHERE key LIKE 'likeSeq:%'")) {
+        const key = String(row.key)
+        if (keep.has(key.slice('likeSeq:'.length))) continue
+        this.deleteSetting(key)
+        removed += 1
+      }
+      const activeAccountId = this.setting('activeAccountId')
+      if (activeAccountId && !keep.has(activeAccountId)) {
+        const next = this.row('SELECT id FROM accounts ORDER BY createdAt ASC, id ASC LIMIT 1')
+        if (next) this.setSetting('activeAccountId', String(next.id))
+        else this.deleteSetting('activeAccountId')
+        removed += 1
+      }
+      return { removed }
+    })
   }
 
   // -------------------------------------------------------------- playback
@@ -1371,6 +1567,15 @@ export class Store {
   // -------------------------------------------------------------- dispatch
 
   call(method: string, input: any = {}): unknown {
+    if (
+      this.mode === 'local' &&
+      method !== 'close' &&
+      method !== 'sqliteVersion' &&
+      !LOCAL_STORAGE_METHODS.has(method)
+    )
+      throw new AppError('INVALID_COMMAND', `本地库不支持的数据操作：${method}`)
+    if (this.mode === 'online' && LOCAL_STORAGE_METHODS.has(method))
+      throw new AppError('INVALID_COMMAND', `在线库不支持的数据操作：${method}`)
     switch (method) {
       case 'sqliteVersion':
         return String((this.row('SELECT sqlite_version() AS v') as Row).v)
@@ -1444,6 +1649,14 @@ export class Store {
         return this.saveWorkToken(input)
       case 'workListKind':
         return this.workListKind(input)
+      case 'workSeeds':
+        return this.workSeeds(input)
+      case 'localRootSet':
+        return this.localRootSet(input)
+      case 'localAccountClear':
+        return this.localAccountClear(input)
+      case 'orphanSettingsClean':
+        return this.orphanSettingsClean(input)
       case 'workType': {
         const row = this.row(
           'SELECT mediaType FROM works WHERE platform=? AND id=?',
@@ -1457,6 +1670,10 @@ export class Store {
         return this.playbackPosition(input)
       case 'savePlayback':
         return this.savePlayback(input)
+      case 'downloadedOf':
+        return this.downloads.downloadedOf(input.items)
+      case 'localLibraryImport':
+        return this.localLibraryImport(input)
 
       case 'downloadCreateTask':
         return this.downloads.createTask(input)
@@ -1484,7 +1701,8 @@ export class Store {
           input.workId,
           input.sourceAccountId,
           input.sourceType,
-          input.now
+          input.now,
+          input.seed ?? null
         )
       case 'downloadFileReset':
         return this.downloads.resetFile(input.fileId)

@@ -10,7 +10,8 @@ import type {
   PlatformAdapter,
   PlatformIdentity
 } from '../types'
-import { PIXIV_USER_AGENT, PixivEngine } from './engine'
+import { PixivEngine } from './engine'
+import { CHROME_USER_AGENT } from '../user-agent'
 import {
   buildPixivDownloadPlan,
   buildPixivMedia,
@@ -295,7 +296,7 @@ export class PixivAdapter implements PlatformAdapter {
     return {
       Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
       Referer: this.mediaReferer,
-      'User-Agent': PIXIV_USER_AGENT,
+      'User-Agent': CHROME_USER_AGENT,
       ...(cookie ? { Cookie: cookie } : {})
     }
   }

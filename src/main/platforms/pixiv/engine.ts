@@ -2,14 +2,13 @@ import { BrowserWindow, session } from 'electron'
 import type { EngineState, EngineStatus } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type { AttentionEvent } from '../types'
+import { CHROME_USER_AGENT } from '../user-agent'
 
 type Obj = Record<string, any>
 
 const PIXIV_ORIGIN = 'https://www.pixiv.net'
 const PIXIV_LOGIN_URL =
   'https://accounts.pixiv.net/login?lang=zh&source=pc&view_type=page&ref=wwwtop_accounts_index'
-export const PIXIV_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 const object = (value: unknown): Obj =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Obj) : {}
@@ -222,6 +221,7 @@ export class PixivEngine {
   private partition(accountId: string): Electron.Session {
     const partition = session.fromPartition(`persist:collecthub-${accountId}`)
     if (!guardedSessions.has(partition)) {
+      partition.setUserAgent(CHROME_USER_AGENT)
       partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
       partition.setPermissionCheckHandler(() => false)
       partition.on('will-download', (event) => event.preventDefault())
@@ -324,7 +324,6 @@ export class PixivEngine {
         autoplayPolicy: 'user-gesture-required'
       }
     })
-    win.webContents.setUserAgent(PIXIV_USER_AGENT)
     win.webContents.setAudioMuted(true)
     win.webContents.on('dom-ready', () => {
       if (state.window !== win) return

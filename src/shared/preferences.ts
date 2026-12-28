@@ -80,13 +80,15 @@ export const downloadContentInputSchema = downloadContentSchema.partial()
 export const appPreferencesSchema = z.object({
   downloadRoot: z.string().default(''),
   downloadContent: downloadContentSchema,
-  playback: playbackPreferencesSchema
+  playback: playbackPreferencesSchema,
+  closeToTray: z.boolean().default(false)
 })
 export type AppPreferences = z.infer<typeof appPreferencesSchema>
 
 export const preferencesPatchSchema = z.object({
   downloadContent: downloadContentInputSchema.optional(),
-  playback: playbackPreferencesInputSchema.optional()
+  playback: playbackPreferencesInputSchema.optional(),
+  closeToTray: z.boolean().optional()
 })
 
 export function keyLabel(code: string): string {

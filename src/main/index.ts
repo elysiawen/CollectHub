@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, protocol, shell } from 'electron'
+import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, protocol, session, shell } from 'electron'
 import { createReadStream, existsSync, mkdirSync, promises as fs } from 'node:fs'
 import { extname, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
@@ -6,6 +6,13 @@ import { CHANGED, CHANNEL, CLOSE_WINDOW, WINDOW_CONTROL, WINDOW_STATE } from '..
 import { Database } from './storage/client'
 import { Application } from './application'
 import { AppError, publicError } from './errors'
+import { CHROME_USER_AGENT } from './platforms/user-agent'
+import {
+  loadWindowStates,
+  restoreWindowState,
+  shutdownWindowStates,
+  trackWindowState
+} from './window-state'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -22,7 +29,10 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow: BrowserWindow | null = null
 let application: Application | null = null
+let tray: Tray | null = null
 let cleaned = false
+let quitting = false
+let shuttingDown = false
 
 const rendererDir = resolve(__dirname, '../renderer')
 const preloadPath = join(__dirname, '../preload/index.cjs')
@@ -153,18 +163,102 @@ function broadcastChanged(): void {
 
 function attachWindowState(win: BrowserWindow): void {
   const send = () => {
-    if (win.isDestroyed()) return
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return
     win.webContents.send(WINDOW_STATE, { maximized: win.isMaximized() })
   }
   win.on('maximize', send)
   win.on('unmaximize', send)
+  win.on('show', () => {
+    send()
+    setTimeout(send, 120)
+  })
   win.webContents.once('did-finish-load', send)
 }
 
+function createTrayIcon(): Electron.NativeImage {
+  const size = 32
+  const buffer = Buffer.alloc(size * size * 4)
+  const put = (x: number, y: number, r: number, g: number, b: number) => {
+    const index = (y * size + x) * 4
+    buffer[index] = b
+    buffer[index + 1] = g
+    buffer[index + 2] = r
+    buffer[index + 3] = 255
+  }
+  const radius = 7
+  const inRounded = (x: number, y: number) => {
+    const px = x + 0.5
+    const py = y + 0.5
+    const dx = px < radius ? radius - px : px > size - radius ? px - (size - radius) : 0
+    const dy = py < radius ? radius - py : py > size - radius ? py - (size - radius) : 0
+    return dx * dx + dy * dy <= radius * radius
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (inRounded(x, y)) put(x, y, 108, 92, 231)
+    }
+  }
+  for (let y = 8; y < 25; y++) {
+    for (let x = 0; x < size; x++) {
+      const px = x + 0.5
+      const py = y + 0.5
+      const shaft = py <= 16 && Math.abs(px - 16) <= 2.5
+      const head = py > 16 && Math.abs(px - 16) <= (25 - py) * 1.2
+      if (shaft || head) put(x, y, 255, 255, 255)
+    }
+  }
+  return nativeImage.createFromBitmap(buffer, { width: size, height: size })
+}
+
+function destroyTray(): void {
+  if (!tray) return
+  tray.destroy()
+  tray = null
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (!application || cleaned) return
+    mainWindow = createMainWindow()
+  } else {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
+  destroyTray()
+}
+
+function ensureTray(): void {
+  if (tray) return
+  tray = new Tray(createTrayIcon())
+  tray.setToolTip('CollectHub')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示主窗口', click: () => showMainWindow() },
+      { type: 'separator' },
+      { label: '退出 CollectHub', click: () => app.quit() }
+    ])
+  )
+  tray.on('click', () => showMainWindow())
+}
+
+function hideMainWindowToTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  ensureTray()
+  mainWindow.hide()
+}
+
 function createMainWindow(): BrowserWindow {
-  const win = new BrowserWindow({
+  const state = restoreWindowState('main', {
     width: 1400,
     height: 920,
+    minWidth: 1100,
+    minHeight: 720
+  })
+  const win = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    ...(state.x !== undefined && state.y !== undefined ? { x: state.x, y: state.y } : {}),
     minWidth: 1100,
     minHeight: 720,
     show: false,
@@ -181,8 +275,19 @@ function createMainWindow(): BrowserWindow {
       backgroundThrottling: false
     }
   })
-  win.once('ready-to-show', () => win.show())
+  trackWindowState(win, 'main')
+  win.once('ready-to-show', () => {
+    if (state.maximized) win.maximize()
+    win.show()
+  })
   attachWindowState(win)
+  win.on('close', (event) => {
+    if (quitting || cleaned) return
+    if (application?.closeToTray()) {
+      event.preventDefault()
+      hideMainWindowToTray()
+    }
+  })
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
     if (!cleaned) app.quit()
@@ -262,9 +367,16 @@ function createMainWindow(): BrowserWindow {
 }
 
 function createPlayerWindow(sessionId: string): BrowserWindow {
-  const win = new BrowserWindow({
+  const state = restoreWindowState('player', {
     width: 1280,
     height: 840,
+    minWidth: 900,
+    minHeight: 600
+  })
+  const win = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    ...(state.x !== undefined && state.y !== undefined ? { x: state.x, y: state.y } : {}),
     minWidth: 900,
     minHeight: 600,
     show: false,
@@ -281,7 +393,11 @@ function createPlayerWindow(sessionId: string): BrowserWindow {
       backgroundThrottling: false
     }
   })
-  win.once('ready-to-show', () => win.show())
+  trackWindowState(win, 'player')
+  win.once('ready-to-show', () => {
+    if (state.maximized) win.maximize()
+    win.show()
+  })
   attachWindowState(win)
   win.webContents.on('will-navigate', (event, url) => {
     if (!isTrustedFrame(url)) {
@@ -306,19 +422,16 @@ if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
-    } else if (application && !cleaned) {
-      mainWindow = createMainWindow()
-    }
+    showMainWindow()
   })
 
   app.whenReady().then(async () => {
+    session.defaultSession.setUserAgent(CHROME_USER_AGENT)
     const userData = app.getPath('userData')
     mkdirSync(userData, { recursive: true })
     const db = new Database(join(userData, 'collecthub.db'))
+    await db.initializeLocal(userData)
+    await loadWindowStates(db, ['main', 'player', 'browser'])
     registerProtocol(db)
     application = new Application({
       db,
@@ -367,20 +480,20 @@ if (!gotLock) {
   })
 
   app.on('before-quit', (event) => {
+    quitting = true
+    destroyTray()
     if (cleaned) return
     event.preventDefault()
-    if (!application) {
+    if (shuttingDown) return
+    shuttingDown = true
+    const current = application
+    void (async () => {
+      await shutdownWindowStates().catch(() => undefined)
+      if (current) await current.shutdown().catch(() => undefined)
+    })().finally(() => {
       cleaned = true
       app.quit()
-      return
-    }
-    void application
-      .shutdown()
-      .catch(() => undefined)
-      .finally(() => {
-        cleaned = true
-        app.quit()
-      })
+    })
   })
 }
 

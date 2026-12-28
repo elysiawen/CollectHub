@@ -7,6 +7,7 @@ import type {
   WorkStats
 } from '../../../shared/contracts'
 import { AppError } from '../../errors'
+import { workRelativeDir } from '../../../shared/libraryPaths'
 import type {
   DownloadPlan,
   DownloadPlanMeta,
@@ -482,17 +483,6 @@ export function buildPixivMedia(illust: PixivIllust, platform = 'pixiv'): MediaD
   }
 }
 
-function sanitizeSegment(value: string, fallback: string): string {
-  const clean = value
-    .trim()
-    .replace(/[^A-Za-z0-9_-]/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 64)
-  if (!clean) return fallback
-  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean)) return `_${clean}`
-  return clean
-}
-
 function pad(index: number): string {
   return String(index).padStart(2, '0')
 }
@@ -521,7 +511,7 @@ export function buildPixivDownloadPlan(
   platform = 'pixiv'
 ): DownloadPlan {
   const files: PlannedFile[] = []
-  const dirPath = `${platform}/${sanitizeSegment(illust.user.id, 'unknown')}/${workId}`
+  const dirPath = workRelativeDir(platform, illust.user.id, workId)
 
   if (illust.illustType === 2) {
     if (!prefs.video)

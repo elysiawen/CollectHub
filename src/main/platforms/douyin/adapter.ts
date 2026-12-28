@@ -1,5 +1,6 @@
 import type { DownloadContentPreferences } from '../../../shared/preferences'
 import type { CommentPage, EngineState, MediaDetail, WorkStats } from '../../../shared/contracts'
+import { workRelativeDir } from '../../../shared/libraryPaths'
 import { AppError } from '../../errors'
 import { probeUrl } from '../../download/http'
 import type {
@@ -36,17 +37,6 @@ type Obj = Record<string, any>
 const object = (value: unknown): Obj =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Obj) : {}
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
-
-export function sanitizeSegment(value: string, fallback: string): string {
-  const clean = value
-    .trim()
-    .replace(/[^A-Za-z0-9_-]/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 64)
-  if (!clean) return fallback
-  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean)) return `_${clean}`
-  return clean
-}
 
 function pad(index: number): string {
   return String(index).padStart(2, '0')
@@ -236,7 +226,7 @@ export class DouyinAdapter implements PlatformAdapter {
     if (meta.work.id !== workId)
       throw new AppError('INVALID_RESPONSE', '作品详情与下载目标不一致。')
     const files: PlannedFile[] = []
-    const dirPath = `${this.id}/${sanitizeSegment(meta.work.authorId, 'unknown')}/${workId}`
+    const dirPath = workRelativeDir(this.id, meta.work.authorId, workId)
     let videoInfo: DownloadPlanMeta['video'] = null
 
     if (meta.work.mediaType === 'video') {

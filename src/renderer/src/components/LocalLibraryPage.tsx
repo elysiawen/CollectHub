@@ -9,7 +9,8 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Trash2
+  Trash2,
+  Upload
 } from 'lucide-react'
 import {
   PLATFORMS,
@@ -33,7 +34,7 @@ import {
 } from '../format'
 import { ContextMenu } from './ContextMenu'
 import { MediaCard } from './MediaCard'
-import { ConfirmModal, Modal, PromptModal } from './Modal'
+import { Dialog } from './Dialog'
 import { defaultFilters, filtersToQuery, isDefaultFilters, type Filters } from './FilterBar'
 import {
   EmptyState,
@@ -88,6 +89,7 @@ export function LocalLibraryPage(props: {
   const [folderDelete, setFolderDelete] = useState<DownloadFolder | null>(null)
   const [deleteTargets, setDeleteTargets] = useState<DownloadItemInfo[] | null>(null)
   const [manageFolders, setManageFolders] = useState(false)
+  const [importConfirm, setImportConfirm] = useState(false)
 
   const [addTargets, setAddTargets] = useState<DownloadItemInfo[] | null>(null)
   const [addChecks, setAddChecks] = useState<Set<number>>(new Set())
@@ -195,6 +197,28 @@ export function LocalLibraryPage(props: {
       await call('openFolder', { target: 'download' })
     } catch (error) {
       notify(errorMessage(error), 'error')
+    }
+  }
+
+  const importLibrary = async () => {
+    setBusy('import')
+    try {
+      const result = await call('importLocalLibrary', {})
+      setImportConfirm(false)
+      if (!result) return
+      setSelection(new Set())
+      setMultiSelect(false)
+      setDetail(null)
+      setOffset(0)
+      notify(
+        `已导入本地库：${result.items} 个作品、${result.folders} 个分组（来自 ${result.path}）。`,
+        'success'
+      )
+    } catch (error) {
+      setImportConfirm(false)
+      notify(errorMessage(error), 'error')
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -479,9 +503,21 @@ export function LocalLibraryPage(props: {
     <div className="page">
       <PageHeader
         title="本地库"
-        subtitle="全局本地库，跨账号共享；保存作品基本信息、最高画质文件与播放进度。"
+        subtitle="全局本地库，跨账号共享。"
         actions={
           <>
+            <button
+              className="btn btn-sm"
+              disabled={busy === 'import'}
+              title={
+                snapshot.localDatabasePath
+                  ? `当前本地库数据库：${snapshot.localDatabasePath}`
+                  : '导入之前导出的本地库数据库'
+              }
+              onClick={() => setImportConfirm(true)}
+            >
+              <Upload size={14} /> 导入本地库
+            </button>
             <button className="btn btn-sm" onClick={() => void openDownloadRoot()}>
               <FolderOpen size={14} /> 打开下载目录
             </button>
@@ -636,7 +672,7 @@ export function LocalLibraryPage(props: {
       />
 
       {detail || detailLoading ? (
-        <Modal
+        <Dialog
           title={detail ? detail.item.title || '作品详情' : '正在加载…'}
           onClose={() => {
             setDetail(null)
@@ -657,6 +693,15 @@ export function LocalLibraryPage(props: {
                 </button>
                 <button className="btn" onClick={() => void openFolder(detail.item)}>
                   <FolderOpen size={14} /> 打开文件夹
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setDetail(null)
+                    setDetailLoading(false)
+                  }}
+                >
+                  关闭
                 </button>
                 <button
                   className="btn btn-primary"
@@ -820,11 +865,11 @@ export function LocalLibraryPage(props: {
               <Loader2 className="spin" size={22} />
             </div>
           )}
-        </Modal>
+        </Dialog>
       ) : null}
 
       {manageFolders ? (
-        <Modal title="管理分组" onClose={() => setManageFolders(false)}>
+        <Dialog title="管理分组" onClose={() => setManageFolders(false)}>
           <div className="modal-desc">分组仅影响本地库的整理方式，删除分组不会删除作品或本地文件。</div>
           {folders.length ? (
             <div className="check-list" style={{ maxHeight: 320 }}>
@@ -872,11 +917,12 @@ export function LocalLibraryPage(props: {
               <Plus size={14} /> 新建分组
             </button>
           </div>
-        </Modal>
+        </Dialog>
       ) : null}
 
       {folderPrompt ? (
-        <PromptModal
+        <Dialog
+          variant="prompt"
           title={folderPrompt.mode === 'create' ? '新建分组' : '重命名分组'}
           label="分组名称"
           defaultValue={folderPrompt.mode === 'rename' ? folderPrompt.folder.title : ''}
@@ -887,8 +933,22 @@ export function LocalLibraryPage(props: {
         />
       ) : null}
 
+      {importConfirm ? (
+        <Dialog
+          variant="confirm"
+          title="导入本地库"
+          confirmLabel="选择数据库并导入"
+          busy={busy === 'import'}
+          onConfirm={() => void importLibrary()}
+          onClose={() => setImportConfirm(false)}
+        >
+          选择一个 CollectHub 本地库数据库文件（local-library.db）进行导入。导入会替换当前本地库的作品、文件与分组记录，不会删除磁盘上已有的下载文件，也不会影响播放进度和下载任务记录；正在进行的下载任务需要先暂停或停止。
+        </Dialog>
+      ) : null}
+
       {folderDelete ? (
-        <ConfirmModal
+        <Dialog
+          variant="confirm"
           title="删除分组"
           danger
           confirmLabel="删除分组"
@@ -897,11 +957,12 @@ export function LocalLibraryPage(props: {
           onClose={() => setFolderDelete(null)}
         >
           确定删除分组「{folderDelete.title}」吗？其中的 {folderDelete.count} 个作品仍会保留在本地库和磁盘中。
-        </ConfirmModal>
+        </Dialog>
       ) : null}
 
       {deleteTargets?.length ? (
-        <ConfirmModal
+        <Dialog
+          variant="confirm"
           title={deleteTargets.length > 1 ? '批量删除本地文件' : '删除本地文件'}
           danger
           confirmLabel={
@@ -916,12 +977,13 @@ export function LocalLibraryPage(props: {
           {deleteTargets.length > 1
             ? `确定删除选中的 ${deleteTargets.length} 个作品吗？这会删除磁盘上的作品文件夹与下载记录（无法恢复），但不会影响喜欢 / 收藏列表中的原始记录。`
             : `确定删除作品「${deleteTargets[0]?.title || deleteTargets[0]?.workId}」吗？这会删除磁盘上的作品文件夹与下载记录（无法恢复），但不会影响喜欢 / 收藏列表中的原始记录。`}
-        </ConfirmModal>
+        </Dialog>
       ) : null}
 
       {addTargets ? (
-        <Modal
+        <Dialog
           title={addTargets.length === 1 ? '管理分组' : `加入分组（${addTargets.length} 个作品）`}
+          busy={busy === 'folders'}
           onClose={() => setAddTargets(null)}
           footer={
             <>
@@ -977,7 +1039,7 @@ export function LocalLibraryPage(props: {
               onChange={(event) => setAddNewName(event.target.value)}
             />
           </div>
-        </Modal>
+        </Dialog>
       ) : null}
 
       {menu ? (

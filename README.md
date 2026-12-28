@@ -24,6 +24,7 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
 - **Local library**
   - One shared local library across accounts, with platform/account filters, folders, multi-select, delete, and re-download.
   - Works in progress or downloaded works can be played locally without relying on the platform.
+  - Local library data lives in its own database inside the download directory, so it can travel with your files or be re-imported directly from the Local Library page.
 - **Standalone player**
   - Separate player window with video, gallery, live photo, and background music support.
   - Resume position for videos; galleries always start from the first image.
@@ -101,8 +102,18 @@ pnpm build       # typecheck + production build
 
 ## Data Storage
 
-- SQLite database: `<Electron userData>/collecthub.db`
+CollectHub keeps online account data and the local library in two separate SQLite databases:
+
+- **Online database** (app state): `<Electron userData>/collecthub.db`
+  - Accounts, likes/favorites collections, works, folders, preferences, settings, playback progress, and download tasks/history.
   - On Windows this is typically `%APPDATA%/collecthub-desktop/collecthub.db`.
+- **Local library database** (local file catalog): inside the download root, named `local-library.db`
+  - Example: if your download root is `F:\ce`, the local database is `F:\ce\local-library.db`.
+  - Contains only local file records: downloaded works and their metadata, file paths, tags, and library groups.
+  - Paths are stored relative to the download root (for example `pixiv/55758315/146353632`); absolute paths are resolved at runtime by joining the configured download root.
+  - Before a download root is chosen, it is stored under `<Electron userData>/local-library/local-library.db` and automatically moves into the download root once a root is selected.
+  - Copying the download folder to another computer lets CollectHub pick up the local library automatically after selecting the same download root.
+  - You can also use **Local Library → Import Local Library** to choose a `local-library.db` file and restore the file records; relative paths follow whichever download root is currently configured.
 - Browser sessions: `<Electron userData>/Partitions/collecthub-<accountId>`
 - Downloaded files: user-selected download root, organized by platform / author / work.
 - Encrypted/authenticated cookies stay in Chromium's local profile and are never uploaded anywhere by the app.
@@ -116,7 +127,7 @@ CollectHub/
 │  │  ├─ index.ts           # App bootstrap, windows, IPC, media request headers
 │  │  ├─ application.ts     # Command router / app-level orchestration
 │  │  ├─ services/          # Auth, collection, favorites, downloads
-│  │  ├─ storage/           # SQLite database, worker protocol, migrations
+│  │  ├─ storage/           # Online/local SQLite stores and worker protocol
 │  │  └─ platforms/         # Douyin / Xiaohongshu / Pixiv adapters & engines
 │  ├─ preload/              # Safe renderer bridge
 │  ├─ renderer/             # React UI
@@ -134,6 +145,7 @@ CollectHub/
 - **Local library and online data** share a common presentation layer (`MediaCard`, filters, toolbars, paging), and likes/favorites share `WorkBrowserPage`.
 - **State consistency**: list queries use identity guards to avoid stale data from previous accounts/filters/pages, and account switching is optimistic in the UI with rollback on failure.
 - **Download isolation**: download tasks resolve the correct account per platform item, support pause/stop without race conditions, and resume partial files.
+- **Split local storage**: `local-library.db` inside the download directory stores only local files, their metadata, tags, and groups; download tasks, settings, and playback progress stay in the main app database.
 
 ## Limitations & Notes
 

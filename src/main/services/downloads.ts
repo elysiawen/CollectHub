@@ -87,12 +87,21 @@ export class DownloadManager {
     items: { platform: string; workId: string }[]
   }): Promise<DownloadTask> {
     const account = await this.deps.db.call('account', { accountId: input.accountId })
+    const seeds = await this.deps.db.call('workSeeds', { items: input.items })
+    const seedMap = new Map(seeds.map((seed) => [`${seed.platform}:${seed.workId}`, seed]))
     const task = await this.deps.db.call('downloadCreateTask', {
       id: randomUUID(),
       accountId: account.id,
       platform: account.platform,
       source: input.source ?? null,
-      items: input.items,
+      items: input.items.map((item) => {
+        const seed = seedMap.get(`${item.platform}:${item.workId}`)
+        return {
+          ...item,
+          title: seed?.title ?? '',
+          coverUrl: seed?.coverUrl ?? null
+        }
+      }),
       now: Date.now()
     })
     this.wake()
@@ -442,11 +451,15 @@ export class DownloadManager {
         )
       )
     const accountId = account.id as string
+    const [seed] = await this.deps.db.call('workSeeds', {
+      items: [{ platform: item.platform, workId: item.workId }]
+    })
     await this.deps.db.call('downloadEnsureItem', {
       platform: item.platform,
       workId: item.workId,
       sourceAccountId: accountId,
       sourceType: task.source,
+      seed: seed ?? null,
       now: Date.now()
     })
     let adapter: PlatformAdapter
@@ -514,7 +527,6 @@ export class DownloadManager {
           videoBitrate: plan.meta.video?.bitrate ?? null,
           videoCodec: plan.meta.video?.codec ?? null,
           qualityLabel: plan.meta.video?.qualityLabel ?? null,
-          dirPath: absDir,
           tags: plan.meta.tags
         }
       })

@@ -129,6 +129,12 @@ export class CollectionService {
     this.deps.adapter.cancel()
   }
 
+  cancelAccount(accountId: string): void {
+    if (!this.active.has(accountId)) return
+    this.active.delete(accountId)
+    this.deps.adapter.cancel(accountId)
+  }
+
   private async fail(accountId: string, taskId: string, error: unknown): Promise<void> {
     const failure =
       error instanceof AppError

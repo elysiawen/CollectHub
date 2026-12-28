@@ -11,7 +11,7 @@ import { LocalLibraryPage } from './components/LocalLibraryPage'
 import { TasksPage } from './components/TasksPage'
 import { SettingsPage } from './components/SettingsPage'
 import type { QueueEntry } from './components/Player'
-import { ConfirmModal, Modal, PromptModal } from './components/Modal'
+import { Dialog } from './components/Dialog'
 
 type ToastKind = 'info' | 'success' | 'error'
 interface Toast {
@@ -31,8 +31,9 @@ function AddAccountDialog(props: {
   const [platform, setPlatform] = useState('douyin')
   const trimmed = name.trim()
   return (
-    <Modal
+    <Dialog
       title="添加账号"
+      busy={props.busy}
       onClose={props.onClose}
       footer={
         <>
@@ -83,7 +84,7 @@ function AddAccountDialog(props: {
           }}
         />
       </div>
-    </Modal>
+    </Dialog>
   )
 }
 
@@ -427,39 +428,35 @@ export function App() {
       {addOpen ? (
         <AddAccountDialog
           busy={dialogBusy}
-          onClose={() => {
-            if (!dialogBusy) setAddOpen(false)
-          }}
+          onClose={() => setAddOpen(false)}
           onSubmit={(name, platform) => void handleAddAccount(name, platform)}
         />
       ) : null}
 
       {renameTarget ? (
-        <PromptModal
+        <Dialog
+          variant="prompt"
           title="重命名账号"
           label="账号名称"
           defaultValue={renameTarget.name}
           busy={dialogBusy}
           onConfirm={(name) => void handleRename(name)}
-          onClose={() => {
-            if (!dialogBusy) setRenameTarget(null)
-          }}
+          onClose={() => setRenameTarget(null)}
         />
       ) : null}
 
       {removeTarget ? (
-        <ConfirmModal
+        <Dialog
+          variant="confirm"
           title="删除账号"
           danger
           confirmLabel="删除账号"
           busy={dialogBusy}
           onConfirm={() => void handleRemove()}
-          onClose={() => {
-            if (!dialogBusy) setRemoveTarget(null)
-          }}
+          onClose={() => setRemoveTarget(null)}
         >
-          确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录与登录状态会从本机移除；全局本地库中的作品记录与已下载文件不会被删除。
-        </ConfirmModal>
+          确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录、下载任务记录与登录状态会从本机移除；全局本地库中的作品记录与已下载文件不会被删除。
+        </Dialog>
       ) : null}
 
       <div className="toast-wrap">

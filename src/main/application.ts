@@ -2,7 +2,7 @@ import { app, clipboard, dialog, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync, promises as fs, statSync } from 'node:fs'
-import { basename, isAbsolute, join, sep } from 'node:path'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   commands,
   type Command,
@@ -17,6 +17,8 @@ import {
   type DownloadContentPreferences
 } from '../shared/preferences'
 import { AppError } from './errors'
+import { closeAccountBrowserWindow, openAccountBrowserWindow } from './account-browser'
+import { cleanupExpiredPartitions } from './expired-data'
 import type { Database } from './storage/client'
 import { DouyinAdapter } from './platforms/douyin/adapter'
 import { DouyinEngine } from './platforms/douyin/engine'
@@ -145,6 +147,10 @@ export class Application {
     this.playerSessions.delete(sessionId)
   }
 
+  closeToTray(): boolean {
+    return this.preferencesCache?.closeToTray ?? false
+  }
+
   async pixivMediaCookie(url: string): Promise<string | null> {
     try {
       const host = new URL(url).hostname
@@ -176,7 +182,16 @@ export class Application {
     return root ? root : null
   }
 
-  private async pickDownloadRoot(): Promise<string | null> {
+  private async pickDownloadRoot(ensureIdle = true): Promise<string | null> {
+    if (ensureIdle) {
+      const tasks = await this.deps.db.call('downloadTasks', undefined)
+      if (tasks.some((task) => task.status === 'waiting' || task.status === 'running')) {
+        throw new AppError(
+          'DOWNLOAD_BUSY',
+          '有下载任务正在进行，请先暂停或停止下载后再更改下载目录。'
+        )
+      }
+    }
     const options: Electron.OpenDialogOptions = {
       title: '选择 CollectHub 下载目录',
       properties: ['openDirectory', 'createDirectory']
@@ -188,9 +203,23 @@ export class Application {
     if (result.canceled || !result.filePaths[0]) return null
     const selected = result.filePaths[0]
     await fs.mkdir(selected, { recursive: true })
+    const previousRoot = this.preferencesCache?.downloadRoot ?? ''
     this.preferencesCache = await this.deps.db.call('updatePreferences', {
       downloadRoot: selected
     })
+    try {
+      await this.deps.db.syncLocalLibraryLocation?.(selected, this.deps.userData)
+    } catch (error) {
+      try {
+        this.preferencesCache = await this.deps.db.call('updatePreferences', {
+          downloadRoot: previousRoot
+        })
+      } catch {
+        /* 保留切换本地库位置时的原始错误 */
+      }
+      throw error
+    }
+    this.libraryRevision += 1
     this.notify()
     return selected
   }
@@ -232,17 +261,7 @@ export class Application {
     const theme = parseTheme(await db.call('setting', { key: 'theme' }))
     let activeAccountId: string | null = await db.call('setting', { key: ACTIVE_ACCOUNT_KEY })
     if (!activeAccountId || !accounts.some((account) => account.id === activeAccountId)) {
-      activeAccountId = null
-      for (const account of accounts) {
-        const legacy: string | null = await db.call('setting', {
-          key: `activeAccount:${account.platform}`
-        })
-        if (legacy && accounts.some((other) => other.id === legacy)) {
-          activeAccountId = legacy
-          break
-        }
-      }
-      if (!activeAccountId) activeAccountId = accounts[0]?.id ?? null
+      activeAccountId = accounts[0]?.id ?? null
     }
     const activeAccount = accounts.find((account) => account.id === activeAccountId) ?? null
     const collection = activeAccountId
@@ -271,6 +290,7 @@ export class Application {
       preferences,
       libraryRevision: this.libraryRevision,
       downloadRoot: this.downloadRoot(),
+      localDatabasePath: this.deps.db.localFilePath?.() ?? null,
       version: app.getVersion()
     }
   }
@@ -297,14 +317,12 @@ export class Application {
         })
         this.router.bindAccount(account.id, account.platform)
         await db.call('setting', { key: ACTIVE_ACCOUNT_KEY, value: account.id })
-        await db.call('setting', { key: `activeAccount:${input.platform}`, value: account.id })
         this.notify()
         return account
       }
       case 'switchAccount': {
         const account = await db.call('account', { accountId: input.accountId })
         await db.call('setting', { key: ACTIVE_ACCOUNT_KEY, value: account.id })
-        await db.call('setting', { key: `activeAccount:${account.platform}`, value: account.id })
         this.notify()
         return null
       }
@@ -315,10 +333,27 @@ export class Application {
       }
       case 'removeAccount': {
         const account = await db.call('account', { accountId: input.accountId })
+        const tasks = await db.call('downloadTasks', undefined)
+        if (
+          tasks.some(
+            (task) =>
+              task.accountId === account.id &&
+              (task.status === 'waiting' || task.status === 'running' || task.status === 'paused')
+          )
+        ) {
+          throw new AppError(
+            'DOWNLOAD_BUSY',
+            '该账号有未完成的下载任务，请先停止下载后再删除账号。'
+          )
+        }
+        closeAccountBrowserWindow(account.id)
+        this.collection.cancelAccount(account.id)
+        this.favorites.cancelAccount(account.id)
         this.router.release(account.id)
         if (this.auth.isActiveFor(account.id)) this.auth.cancel()
         await db.call('deleteAccount', { accountId: account.id })
         await this.router.clearStorage(account.id).catch(() => undefined)
+        await db.call('localAccountClear', { accountId: account.id }).catch(() => undefined)
         this.router.forgetAccount(account.id)
         this.libraryRevision += 1
         this.notify()
@@ -356,9 +391,29 @@ export class Application {
           throw error
         }
       }
+      case 'openAccountBrowser': {
+        const account = await db.call('account', { accountId: input.accountId })
+        if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录该账号后再打开内置浏览器。')
+        openAccountBrowserWindow(account)
+        return null
+      }
 
-      case 'query':
-        return db.call('query', input)
+      case 'query': {
+        const page = await db.call('query', input)
+        if (page.items.length) {
+          const keys = await db
+            .call('downloadedOf', {
+              items: page.items.map((work) => ({ platform: work.platform, workId: work.id }))
+            })
+            .catch(() => [] as string[])
+          const downloaded = new Set(keys)
+          page.items = page.items.map((work) => ({
+            ...work,
+            downloaded: downloaded.has(`${work.platform}:${work.id}`)
+          }))
+        }
+        return page
+      }
       case 'matchingWorks':
         return db.call('matchingWorks', input)
       case 'collectionStart':
@@ -417,6 +472,35 @@ export class Application {
       case 'chooseDownloadRoot': {
         const selected = await this.pickDownloadRoot()
         return selected ? { path: selected } : null
+      }
+      case 'importLocalLibrary': {
+        const tasks = await db.call('downloadTasks', undefined)
+        if (tasks.some((task) => task.status === 'waiting' || task.status === 'running')) {
+          throw new AppError(
+            'DOWNLOAD_BUSY',
+            '有下载任务正在进行，请先暂停或停止下载后再导入本地库。'
+          )
+        }
+        const parent = this.deps.parent()
+        const currentLocalFile = this.deps.db.localFilePath?.()
+        const options: Electron.OpenDialogOptions = {
+          title: '导入 CollectHub 本地库数据库',
+          defaultPath: currentLocalFile ? join(currentLocalFile, '..') : this.deps.userData,
+          properties: ['openFile'],
+          filters: [
+            { name: 'CollectHub 本地库', extensions: ['db', 'sqlite', 'sqlite3'] },
+            { name: '所有文件', extensions: ['*'] }
+          ]
+        }
+        const result = parent
+          ? await dialog.showOpenDialog(parent, options)
+          : await dialog.showOpenDialog(options)
+        if (result.canceled || !result.filePaths[0]) return null
+        const selected = result.filePaths[0]
+        const summary = await db.call('localLibraryImport', { file: selected })
+        this.libraryRevision += 1
+        this.notify(true)
+        return { path: selected, ...summary }
       }
       case 'openFolder': {
         if (input.target === 'data') {
@@ -500,10 +584,17 @@ export class Application {
         }
         return diagnostics
       }
+      case 'cleanExpiredData': {
+        const accounts = await db.call('accounts', undefined)
+        const accountIds = accounts.map((account) => account.id)
+        const cleanup = await cleanupExpiredPartitions(this.deps.userData, accountIds)
+        const settings = await db.call('orphanSettingsClean', { accountIds })
+        return { ...cleanup, settingsCleaned: settings.removed }
+      }
 
       case 'downloadStart': {
         if (!this.downloadRoot()) {
-          const selected = await this.pickDownloadRoot()
+          const selected = await this.pickDownloadRoot(false)
           if (!selected)
             throw new AppError(
               'DOWNLOAD_ROOT_MISSING',
@@ -516,7 +607,7 @@ export class Application {
       }
       case 'downloadControl': {
         if ((input.action === 'retry' || input.action === 'resume') && !this.downloadRoot()) {
-          const selected = await this.pickDownloadRoot()
+          const selected = await this.pickDownloadRoot(false)
           if (!selected)
             throw new AppError(
               'DOWNLOAD_ROOT_MISSING',
@@ -543,6 +634,16 @@ export class Application {
           workId: input.workId
         })
         if (!detail) throw new AppError('DOWNLOAD_ITEM_MISSING', '下载记录不存在。')
+        if (!detail.accountName && detail.item.sourceAccountId) {
+          const account = await db
+            .call('account', { accountId: detail.item.sourceAccountId })
+            .catch(() => null)
+          if (account) detail.accountName = account.name
+        }
+        detail.progress =
+          (await db
+            .call('playbackPosition', { platform: input.platform, workId: input.workId })
+            .catch(() => null)) ?? null
         return detail
       }
       case 'downloadDelete':
@@ -619,12 +720,15 @@ export class Application {
     }
     const removed = await db.call('downloadDeleteItem', { platform, workId })
     const root = this.downloadRoot()
+    const normalizedRoot = root ? resolve(root) : null
     for (const filePath of removed.filePaths) {
       await fs.unlink(filePath).catch(() => undefined)
       await fs.unlink(`${filePath}.part`).catch(() => undefined)
     }
     if (removed.dirPath && isAbsolute(removed.dirPath) && basename(removed.dirPath) === workId) {
-      const insideRoot = root ? removed.dirPath.startsWith(root + sep) || removed.dirPath === root : false
+      const insideRoot = normalizedRoot
+        ? removed.dirPath.startsWith(normalizedRoot + sep) || removed.dirPath === normalizedRoot
+        : false
       if (insideRoot || !root) {
         await fs.rm(removed.dirPath, { recursive: true, force: true }).catch(() => undefined)
         const parent = join(removed.dirPath, '..')

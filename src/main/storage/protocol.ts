@@ -27,6 +27,7 @@ export interface PreferencesUpdate {
   theme?: Theme
   downloadRoot?: string
   downloadContent?: Partial<DownloadContentPreferences>
+  closeToTray?: boolean
   playback?: {
     volume?: number
     speed?: number
@@ -47,6 +48,49 @@ export interface DownloadFileSpec {
   width: number | null
   height: number | null
 }
+
+export interface WorkSeed {
+  platform: string
+  workId: string
+  title: string
+  author: string
+  authorId: string
+  authorSecUid: string | null
+  publishedAt: number
+  coverUrl: string | null
+  mediaType: 'video' | 'gallery'
+  isLive: boolean
+  durationMs: number | null
+  likeCount: number | null
+  commentCount: number | null
+  collectCount: number | null
+  shareCount: number | null
+}
+
+export const LOCAL_STORAGE_METHODS: ReadonlySet<string> = new Set([
+  'downloadSaveItemMeta',
+  'downloadEnsureItem',
+  'downloadFileReset',
+  'downloadSaveFiles',
+  'downloadFilesByItem',
+  'downloadFileProgress',
+  'downloadFileComplete',
+  'downloadFileFailed',
+  'downloadUpdateItemStatus',
+  'downloadQuery',
+  'downloadItem',
+  'downloadItemDetail',
+  'downloadDeleteItem',
+  'downloadFileById',
+  'downloadFolders',
+  'downloadFolderChange',
+  'downloadAddToFolder',
+  'downloadRemoveFromFolder',
+  'downloadedOf',
+  'localLibraryImport',
+  'localRootSet',
+  'localAccountClear'
+])
 
 export interface DownloadItemMetaInput {
   title: string
@@ -70,7 +114,6 @@ export interface DownloadItemMetaInput {
   videoBitrate: number | null
   videoCodec: string | null
   qualityLabel: string | null
-  dirPath: string
   tags: string[]
 }
 
@@ -144,16 +187,23 @@ export interface Inputs {
   workToken: { platform: string; workId: string }
   saveWorkToken: { platform: string; workId: string; token: string }
   workListKind: { accountId: string; workId: string }
+  workSeeds: { items: { platform: string; workId: string }[] }
+  localRootSet: { root: string | null }
+  localAccountClear: { accountId: string }
+  orphanSettingsClean: { accountIds: string[] }
 
   playbackPosition: { platform: string; workId: string }
   savePlayback: { platform: string; workId: string; position: PlaybackPosition }
+
+  downloadedOf: { items: { platform: string; workId: string }[] }
+  localLibraryImport: { file: string }
 
   downloadCreateTask: {
     id: string
     accountId: string
     platform: string
     source: string | null
-    items: { platform: string; workId: string }[]
+    items: { platform: string; workId: string; title?: string; coverUrl?: string | null }[]
     now: number
   }
   downloadTasks: undefined
@@ -189,6 +239,7 @@ export interface Inputs {
     workId: string
     sourceAccountId: string
     sourceType: string | null
+    seed?: WorkSeed | null
     now: number
   }
   downloadFileReset: { fileId: number }
@@ -274,9 +325,16 @@ export interface Replies {
   workToken: string | null
   saveWorkToken: null
   workListKind: 'likes' | 'favorites' | null
+  workSeeds: WorkSeed[]
+  localRootSet: null
+  localAccountClear: null
+  orphanSettingsClean: { removed: number }
 
   playbackPosition: PlaybackPosition | null
   savePlayback: null
+
+  downloadedOf: string[]
+  localLibraryImport: { items: number; files: number; folders: number }
 
   downloadCreateTask: DownloadTask
   downloadTasks: DownloadTask[]

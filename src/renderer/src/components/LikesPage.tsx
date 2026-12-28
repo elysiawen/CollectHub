@@ -19,7 +19,8 @@ export function LikesPage(props: {
   onOpenAccountDialog: () => void
 }) {
   const { snapshot, account, notify, onPlay, onOpenAccountDialog } = props
-  const task = account ? snapshot.collection : null
+  const task =
+    account && snapshot.collection?.accountId === account.id ? snapshot.collection : null
 
   const startTask = async (mode: 'new' | 'full') => {
     if (!account) return

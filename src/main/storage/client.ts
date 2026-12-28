@@ -1,17 +1,43 @@
 import { Worker } from 'node:worker_threads'
-import { join } from 'node:path'
-import type { Inputs, Replies } from './protocol'
+import { copyFileSync, existsSync, mkdirSync, rmSync, rmdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { LOCAL_STORAGE_METHODS, type Inputs, type Replies } from './protocol'
 import { AppError } from '../errors'
 
-export class Database {
+export interface LocalLibraryLocation {
+  dir: string
+  file: string
+}
+
+/**
+ * The local library database lives inside the download directory itself
+ * (for example F:\ce\local-library.db), so the folder and its database can be
+ * copied or re-imported together after moving to another computer.
+ */
+export function localLibraryLocation(
+  downloadRoot: string | null | undefined,
+  userData: string
+): LocalLibraryLocation {
+  const root = downloadRoot?.trim()
+  if (!root) {
+    const dir = join(userData, 'local-library')
+    return { dir, file: join(dir, 'local-library.db') }
+  }
+  const dir = resolve(root)
+  return { dir, file: join(dir, 'local-library.db') }
+}
+
+export class WorkerDatabase {
   private readonly worker: Worker
   private next = 0
   private failed = false
   private readonly pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   readonly ready: Promise<void>
 
-  constructor(file: string) {
-    this.worker = new Worker(join(__dirname, 'database-worker.cjs'), { workerData: { file } })
+  constructor(file: string, mode: 'online' | 'local' = 'online') {
+    this.worker = new Worker(join(__dirname, 'database-worker.cjs'), {
+      workerData: { file, mode }
+    })
     this.ready = new Promise((resolve, reject) => {
       this.worker.on('message', (message) => {
         if ('ready' in message) {
@@ -52,7 +78,131 @@ export class Database {
     try {
       await this.call('close', undefined)
     } finally {
-      await this.worker.terminate()
+      await this.worker.terminate().catch(() => undefined)
     }
+  }
+}
+
+/**
+ * Split storage facade: accounts, collections, settings, playback progress and
+ * download tasks stay in the main database. The local-library database inside
+ * the download directory stores only local files and their metadata/folders.
+ */
+export class Database {
+  private readonly main: WorkerDatabase
+  private local: WorkerDatabase | null = null
+  private localFile: string | null = null
+  private localRoot: string | null = null
+
+  constructor(file: string) {
+    this.main = new WorkerDatabase(file, 'online')
+  }
+
+  async initializeLocal(userData: string): Promise<void> {
+    const prefs = await this.main.call('preferences', undefined)
+    await this.syncLocalLibraryLocation(prefs.downloadRoot, userData)
+  }
+
+  localFilePath(): string | null {
+    return this.localFile
+  }
+
+  private async openLocal(file: string): Promise<void> {
+    await this.closeLocal()
+    const absolute = resolve(file)
+    mkdirSync(dirname(absolute), { recursive: true })
+    const worker = new WorkerDatabase(absolute, 'local')
+    try {
+      await worker.ready
+    } catch (error) {
+      await worker.close().catch(() => undefined)
+      throw error
+    }
+    this.local = worker
+    this.localFile = absolute
+  }
+
+  private async closeLocal(): Promise<void> {
+    const worker = this.local
+    this.local = null
+    this.localFile = null
+    if (worker) await worker.close().catch(() => undefined)
+  }
+
+  private async applyLocalRoot(root: string | null | undefined): Promise<void> {
+    this.localRoot = root?.trim() || null
+    await this.local?.call('localRootSet', { root: this.localRoot })
+  }
+
+  async syncLocalLibraryLocation(
+    downloadRoot: string | null | undefined,
+    userData: string
+  ): Promise<void> {
+    const target = localLibraryLocation(downloadRoot, userData).file
+    if (this.localFile === target) return
+    if (this.local && this.localFile && !existsSync(target)) {
+      const oldFile = this.localFile
+      const previousRoot = this.localRoot
+      mkdirSync(dirname(target), { recursive: true })
+      await this.closeLocal()
+      try {
+        for (const suffix of ['', '-wal', '-shm']) {
+          if (existsSync(oldFile + suffix)) copyFileSync(oldFile + suffix, target + suffix)
+        }
+        await this.openLocal(target)
+        await this.applyLocalRoot(downloadRoot)
+      } catch (error) {
+        for (const suffix of ['', '-wal', '-shm']) {
+          try {
+            if (existsSync(target + suffix)) rmSync(target + suffix, { force: true })
+          } catch {
+            /* ignore cleanup errors */
+          }
+        }
+        try {
+          await this.openLocal(oldFile)
+          await this.applyLocalRoot(previousRoot)
+        } catch {
+          /* keep the original failure */
+        }
+        throw error
+      }
+      for (const suffix of ['', '-wal', '-shm']) {
+        try {
+          if (existsSync(oldFile + suffix)) rmSync(oldFile + suffix, { force: true })
+        } catch {
+          /* ignore cleanup errors */
+        }
+      }
+      try {
+        rmdirSync(dirname(oldFile))
+      } catch {
+        /* directory not empty or already gone */
+      }
+      await this.applyLocalRoot(downloadRoot)
+      return
+    }
+    await this.openLocal(target)
+    await this.applyLocalRoot(downloadRoot)
+  }
+
+  async call<K extends keyof Inputs>(method: K, input: Inputs[K]): Promise<Replies[K]> {
+    if (LOCAL_STORAGE_METHODS.has(method as string)) {
+      if (!this.local)
+        throw new AppError('STORAGE_ERROR', '本地库数据库尚未就绪，请重新启动应用。')
+      return this.local.call(method, input)
+    }
+    return this.main.call(method, input)
+  }
+
+  async close(): Promise<void> {
+    const local = this.local
+    this.local = null
+    this.localFile = null
+    this.localRoot = null
+    await Promise.allSettled([
+      local ? local.close() : Promise.resolve(),
+      this.main.close()
+    ])
   }
 }

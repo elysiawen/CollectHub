@@ -8,6 +8,7 @@ import type {
   WorkStats
 } from '../../../shared/contracts'
 import { AppError } from '../../errors'
+import { workRelativeDir } from '../../../shared/libraryPaths'
 import type { DownloadPlan, DownloadPlanMeta, PlatformIdentity, PlannedFile } from '../types'
 
 type Obj = Record<string, any>
@@ -369,17 +370,6 @@ export function buildXhsMedia(note: XhsNote, platform = 'xiaohongshu'): MediaDet
   }
 }
 
-function sanitizeSegment(value: string, fallback: string): string {
-  const clean = value
-    .trim()
-    .replace(/[^A-Za-z0-9_-]/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 64)
-  if (!clean) return fallback
-  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean)) return `_${clean}`
-  return clean
-}
-
 function pad(index: number): string {
   return String(index).padStart(2, '0')
 }
@@ -391,7 +381,7 @@ export function buildXhsDownloadPlan(
   platform = 'xiaohongshu'
 ): DownloadPlan {
   const files: PlannedFile[] = []
-  const dirPath = `${platform}/${sanitizeSegment(note.user.id, 'unknown')}/${workId}`
+  const dirPath = workRelativeDir(platform, note.user.id, workId)
   let videoInfo: DownloadPlanMeta['video'] = null
 
   if (note.mediaType === 'video') {

@@ -1064,11 +1064,6 @@ textarea.input {
   display: flex;
   gap: 1px;
   flex: none;
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-.side-folder-row:hover .folder-btns {
-  opacity: 1;
 }
 .content-col {
   flex: 1;
@@ -1216,6 +1211,7 @@ textarea.input {
   justify-content: center;
   z-index: 60;
   padding: 24px;
+  animation: modal-fade-in 0.18s ease-out;
 }
 .modal {
   width: 100%;
@@ -1227,9 +1223,16 @@ textarea.input {
   box-shadow: var(--shadow-strong);
   max-height: 86vh;
   overflow-y: auto;
+  animation: modal-pop-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .modal.wide {
   max-width: 540px;
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
 }
 .modal h2 {
   font-size: 17px;
@@ -2268,6 +2271,24 @@ textarea.input {
     opacity: 1;
   }
 }
+@keyframes modal-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes modal-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
 .muted {
   color: var(--muted);
 }
@@ -2748,9 +2769,28 @@ textarea.input {
 }
 .account-card-actions {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.account-card-actions-main {
+  display: flex;
+  gap: 8px;
+}
+.account-card-actions-main .btn {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 12.5px;
+}
+.account-card-actions-sub {
+  display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+}
+.account-card-actions-spacer {
+  flex: 1;
 }
 .account-card-current {
   position: absolute;

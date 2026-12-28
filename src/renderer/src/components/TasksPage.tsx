@@ -21,7 +21,7 @@ import {
   itemStatusLabel,
   sourceLabel
 } from '../format'
-import { ConfirmModal } from './Modal'
+import { Dialog } from './Dialog'
 
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
 
@@ -278,7 +278,8 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
       )}
 
       {confirmClear ? (
-        <ConfirmModal
+        <Dialog
+          variant="confirm"
           title="清理历史任务"
           danger
           confirmLabel="清理历史"
@@ -287,7 +288,7 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
           onClose={() => setConfirmClear(false)}
         >
           将删除已结束（完成 / 部分完成 / 失败 / 停止）的 {finishedCount} 条任务记录；正在运行或暂停的任务、本地库中的作品与本地文件不会被删除。
-        </ConfirmModal>
+        </Dialog>
       ) : null}
 
       <div className="muted" style={{ marginTop: 8, fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
