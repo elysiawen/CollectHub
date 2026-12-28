@@ -269,7 +269,7 @@ export function parseXhsNote(rawNote: unknown, workId?: string): XhsNote {
   }
 }
 
-export function workFromXhsNote(note: XhsNote, platform = 'xiaohongshu'): Work {
+export function workFromXhsNote(note: XhsNote, platform = 'xhs'): Work {
   return {
     platform,
     id: note.id,
@@ -336,7 +336,7 @@ function qualityLabelFor(pick: XhsVideoPick): string {
   return shortEdge > 0 ? `${shortEdge}p` : '默认'
 }
 
-export function buildXhsMedia(note: XhsNote, platform = 'xiaohongshu'): MediaDetail {
+export function buildXhsMedia(note: XhsNote, platform = 'xhs'): MediaDetail {
   const videos: string[] = []
   if (note.mediaType === 'video') {
     const seen = new Set<string>()
@@ -383,7 +383,7 @@ export function buildXhsDownloadPlan(
   note: XhsNote,
   workId: string,
   prefs: DownloadContentPreferences,
-  platform = 'xiaohongshu'
+  platform = 'xhs'
 ): DownloadPlan {
   const files: PlannedFile[] = []
   const dirPath = workRelativeDir(platform, note.user.id, workId)
@@ -717,7 +717,7 @@ export function findXhsSearchToken(snapshot: unknown, workId: string): string | 
 /** Converts the notes already rendered by the profile page (SSR / prefetched) into a list page. */
 export function parseXhsSnapshot(
   snapshot: XhsListSnapshot,
-  platform = 'xiaohongshu'
+  platform = 'xhs'
 ): XhsListPageResult {
   const entries = Array.isArray(snapshot.entries) ? snapshot.entries : []
   const items: Work[] = []
@@ -747,7 +747,7 @@ export function parseXhsListPage(
   json: unknown,
   kind: 'likes' | 'favorites',
   requestAnchor: string,
-  platform = 'xiaohongshu'
+  platform = 'xhs'
 ): XhsListPageResult {
   const data = assertXhsApi(json)
   const notes = Array.isArray(data.notes)

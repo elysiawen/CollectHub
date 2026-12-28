@@ -39,7 +39,7 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
 | Platform | Likes | Favorites / Folders | Notes |
 | --- | --- | --- | --- |
 | Douyin | ✅ | ✅ | Video, gallery, live photo |
-| Xiaohongshu (RedNote) | ✅ | ✅ | Works via the real web session; expired `xsec_token` is refreshed automatically from your lists on demand |
+| Xiaohongshu (RedNote) | ✅ | ✅ | Works via the real web session; expired `xsec_token` is refreshed automatically from your lists or by searching the work title on demand |
 | Pixiv | — | ✅ | Favorites only (public + private merged); tags as folders; original quality; ugoira archive support |
 
 ## Getting Started
@@ -157,7 +157,7 @@ CollectHub keeps online account data and the local library in two separate SQLit
   - Copying the download folder to another computer lets CollectHub pick up the local library automatically after selecting the same download root.
   - You can also use **Local Library → Import Local Library** to choose a `local-library.db` file and restore the file records; relative paths follow whichever download root is currently configured.
 - Browser sessions: `<Electron userData>/Partitions/collecthub-<accountId>`
-- Downloaded files: user-selected download root, organized by platform / author / work.
+- Downloaded files: user-selected download root, organized by platform / author / work (for example `xhs/<authorId>/<workId>`; the database platform id for Xiaohongshu is `xhs`).
 - Encrypted/authenticated cookies stay in Chromium's local profile and are never uploaded anywhere by the app.
 
 ## Project Structure
@@ -170,7 +170,7 @@ CollectHub/
 │  │  ├─ application.ts     # Command router / app-level orchestration
 │  │  ├─ services/          # Auth, collection, favorites, downloads
 │  │  ├─ storage/           # Online/local SQLite stores and worker protocol
-│  │  └─ platforms/         # Douyin / Xiaohongshu / Pixiv adapters & engines
+│  │  └─ platforms/         # Douyin / xhs / Pixiv adapters & engines
 │  ├─ preload/              # Safe renderer bridge
 │  ├─ renderer/             # React UI
 │  └─ shared/               # Contracts, preferences, IPC channel names
@@ -193,7 +193,7 @@ CollectHub/
 
 - This project is intended for personal backup and organization of your own liked/favorited content. Please respect each platform's terms of service and applicable laws.
 - Platforms change their APIs, DOM, and risk-control rules frequently; selectors, endpoints, or token handling may need updates over time.
-- Xiaohongshu note detail access relies on short-lived `xsec_token` tickets issued with list/feed responses. CollectHub automatically refreshes them from your own likes/favorites lists when needed, which may add a short delay on the first open after expiration.
+- Xiaohongshu note detail access relies on short-lived `xsec_token` tickets issued with list/feed responses. CollectHub automatically refreshes them from your own likes/favorites lists when needed, and falls back to searching the work title in your logged-in web session if the lists do not contain the work, which may add a short delay on the first open after expiration.
 - Logged-in content is only available while your platform session remains valid; re-login is required after a session expires.
 - Electron does not include a browser sandbox for arbitrary external pages; only trusted CollectHub pages can call the local IPC bridge.
 

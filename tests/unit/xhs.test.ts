@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DownloadContentPreferences } from '../../src/shared/preferences'
 import { AppError } from '../../src/main/errors'
-import { XiaohongshuAdapter } from '../../src/main/platforms/xiaohongshu/adapter'
+import { XhsAdapter } from '../../src/main/platforms/xhs/adapter'
 import {
   buildXhsDownloadPlan,
   buildXhsMedia,
@@ -15,7 +15,7 @@ import {
   pickXhsVideo,
   xhsImageToken,
   xhsTimeFromNoteId
-} from '../../src/main/platforms/xiaohongshu/parse'
+} from '../../src/main/platforms/xhs/parse'
 
 const prefs: DownloadContentPreferences = {
   video: true,
@@ -83,7 +83,7 @@ function htmlWithState(state: unknown): string {
   return `<html><body><script>window.__INITIAL_STATE__=${JSON.stringify(state)}</script></body></html>`
 }
 
-describe('xiaohongshu parse', () => {
+describe('xhs parse', () => {
   it('normalizes media urls and extracts image tokens', () => {
     expect(normalizeXhsUrl('http://sns-img-bd.xhscdn.com/abc')).toBe('https://sns-img-bd.xhscdn.com/abc')
     expect(normalizeXhsUrl('https://evil.example.com/a.jpg')).toBeNull()
@@ -160,9 +160,9 @@ describe('xiaohongshu parse', () => {
       noteFixture.noteId
     ).note!
     const plan = buildXhsDownloadPlan(note, noteFixture.noteId, prefs)
-    expect(plan.platform).toBe('xiaohongshu')
+    expect(plan.platform).toBe('xhs')
     expect(plan.meta.dirPath).toBe(
-      `xiaohongshu/6396cb1b0000000026007d94/${noteFixture.noteId}`
+      `xhs/6396cb1b0000000026007d94/${noteFixture.noteId}`
     )
     expect(plan.meta.video?.qualityLabel).toBe('1080p')
     const video = plan.files.find((file) => file.kind === 'video')
@@ -267,7 +267,7 @@ describe('xiaohongshu parse', () => {
     expect(page.hasMore).toBe(true)
     expect(page.cursor).toBe('6a9f840600000000260196aa')
     expect(page.items[0]).toMatchObject({
-      platform: 'xiaohongshu',
+      platform: 'xhs',
       id: '6a9f840600000000260196aa',
       title: '标题',
       author: '作者',
@@ -377,7 +377,7 @@ describe('xiaohongshu parse', () => {
     expect(xhsTimeFromNoteId('6b1e59d40000000029011704')).toBe(1797151188)
     expect(xhsTimeFromNoteId('not-a-note-id')).toBe(0)
     expect(page.items[0]).toMatchObject({
-      platform: 'xiaohongshu',
+      platform: 'xhs',
       title: '第一条',
       author: '作者甲',
       authorId: 'author-1',
@@ -448,7 +448,7 @@ describe('xiaohongshu parse', () => {
   })
 })
 
-describe('xiaohongshu token recovery', () => {
+describe('xhs token recovery', () => {
   it('searches by title and uses pc_search when the list token is unavailable', async () => {
     const fetchCalls: Array<{ token: string | null; source: string }> = []
     const searchCalls: Array<{ keyword: string; workId: string }> = []
@@ -476,8 +476,8 @@ describe('xiaohongshu token recovery', () => {
       captureListPage: async () => {
         throw new Error('list unavailable')
       }
-    } as unknown as ConstructorParameters<typeof XiaohongshuAdapter>[0]
-    const adapter = new XiaohongshuAdapter(engine, {
+    } as unknown as ConstructorParameters<typeof XhsAdapter>[0]
+    const adapter = new XhsAdapter(engine, {
       remoteIdOf: async () => '6396cb1b0000000026007d94',
       tokenOf: async () => null,
       titleOf: async () => '测试视频',
@@ -520,8 +520,8 @@ describe('xiaohongshu token recovery', () => {
       captureListPage: async () => {
         throw new Error('list unavailable')
       }
-    } as unknown as ConstructorParameters<typeof XiaohongshuAdapter>[0]
-    const adapter = new XiaohongshuAdapter(engine, {
+    } as unknown as ConstructorParameters<typeof XhsAdapter>[0]
+    const adapter = new XhsAdapter(engine, {
       remoteIdOf: async () => '6396cb1b0000000026007d94',
       tokenOf: async () => 'EXPIRED-token',
       titleOf: async () => '测试视频',

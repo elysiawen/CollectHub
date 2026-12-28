@@ -16,12 +16,12 @@ export const platformSchema = z.string().regex(/^[a-z0-9_-]{1,32}$/)
 
 export const PLATFORM_LABELS: Record<string, string> = {
   douyin: '抖音',
-  xiaohongshu: '小红书',
+  xhs: '小红书',
   pixiv: 'Pixiv'
 }
 export const PLATFORMS = [
   { id: 'douyin', label: PLATFORM_LABELS.douyin },
-  { id: 'xiaohongshu', label: PLATFORM_LABELS.xiaohongshu },
+  { id: 'xhs', label: PLATFORM_LABELS.xhs },
   { id: 'pixiv', label: PLATFORM_LABELS.pixiv }
 ] as const
 export function platformLabel(id: string): string {

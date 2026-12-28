@@ -113,7 +113,7 @@ export function FavoritesPage(props: {
 
   const showFolders =
     !!account &&
-    (!['xiaohongshu', 'pixiv'].includes(account.platform) || folders.length > 0)
+    (!['xhs', 'pixiv'].includes(account.platform) || folders.length > 0)
   const stageText =
     task?.stage === 'new'
       ? '采集新增收藏'

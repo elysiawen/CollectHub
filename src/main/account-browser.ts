@@ -6,7 +6,7 @@ import { restoreWindowState, trackWindowState } from './window-state'
 
 const PLATFORM_HOME: Record<string, string> = {
   douyin: 'https://www.douyin.com/',
-  xiaohongshu: 'https://www.xiaohongshu.com/explore',
+  xhs: 'https://www.xiaohongshu.com/explore',
   pixiv: 'https://www.pixiv.net/'
 }
 

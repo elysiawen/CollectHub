@@ -10,7 +10,7 @@ import type {
   PlatformAdapter,
   PlatformIdentity
 } from '../types'
-import { XiaohongshuEngine } from './engine'
+import { XhsEngine } from './engine'
 import {
   buildXhsDownloadPlan,
   buildXhsMedia,
@@ -21,7 +21,7 @@ import {
   parseXhsSnapshot
 } from './parse'
 
-export interface XiaohongshuAdapterDeps {
+export interface XhsAdapterDeps {
   remoteIdOf?: (accountId: string) => Promise<string | null>
   tokenOf?: (workId: string) => Promise<string | null>
   titleOf?: (workId: string) => Promise<string | null>
@@ -29,15 +29,15 @@ export interface XiaohongshuAdapterDeps {
   listKindOf?: (accountId: string, workId: string) => Promise<'likes' | 'favorites' | null>
 }
 
-export class XiaohongshuAdapter implements PlatformAdapter {
-  readonly id = 'xiaohongshu'
+export class XhsAdapter implements PlatformAdapter {
+  readonly id = 'xhs'
   readonly label = '小红书'
   readonly mediaReferer = 'https://www.xiaohongshu.com/'
   private readonly tokenSources = new Map<string, 'pc_liked' | 'pc_search'>()
 
   constructor(
-    readonly engine: XiaohongshuEngine,
-    private readonly deps: XiaohongshuAdapterDeps = {}
+    readonly engine: XhsEngine,
+    private readonly deps: XhsAdapterDeps = {}
   ) {}
 
   engineState(accountId?: string | null): EngineState {

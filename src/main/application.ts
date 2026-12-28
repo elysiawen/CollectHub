@@ -22,8 +22,8 @@ import { runExpiredDataCleanup } from './cleanup'
 import type { Database } from './storage/client'
 import { DouyinAdapter } from './platforms/douyin/adapter'
 import { DouyinEngine } from './platforms/douyin/engine'
-import { XiaohongshuAdapter } from './platforms/xiaohongshu/adapter'
-import { XiaohongshuEngine } from './platforms/xiaohongshu/engine'
+import { XhsAdapter } from './platforms/xhs/adapter'
+import { XhsEngine } from './platforms/xhs/engine'
 import { PixivAdapter } from './platforms/pixiv/adapter'
 import { PixivEngine } from './platforms/pixiv/engine'
 import { PlatformRouter } from './platforms/router'
@@ -71,25 +71,25 @@ export class Application {
       () => this.deps.parent()
     )
     const douyinAdapter = new DouyinAdapter(douyinEngine)
-    const xhsEngine = new XiaohongshuEngine(
+    const xhsEngine = new XhsEngine(
       () => this.notify(),
       () => this.deps.parent()
     )
-    const xhsAdapter = new XiaohongshuAdapter(xhsEngine, {
+    const xhsAdapter = new XhsAdapter(xhsEngine, {
       remoteIdOf: async (accountId) => {
         const account = await this.deps.db.call('account', { accountId }).catch(() => null)
         return account?.remoteId ?? null
       },
       tokenOf: async (workId) =>
-        (await this.deps.db.call('workToken', { platform: 'xiaohongshu', workId })) as string | null,
+        (await this.deps.db.call('workToken', { platform: 'xhs', workId })) as string | null,
       titleOf: async (workId) => {
         const [seed] = await this.deps.db.call('workSeeds', {
-          items: [{ platform: 'xiaohongshu', workId }]
+          items: [{ platform: 'xhs', workId }]
         })
         return seed?.title ?? null
       },
       rememberToken: async (workId, token) => {
-        await this.deps.db.call('saveWorkToken', { platform: 'xiaohongshu', workId, token })
+        await this.deps.db.call('saveWorkToken', { platform: 'xhs', workId, token })
       },
       listKindOf: async (accountId, workId) =>
         await this.deps.db.call('workListKind', { accountId, workId })
@@ -541,7 +541,7 @@ export class Application {
       }
       case 'copyWorkLink': {
         let link: string
-        if (input.platform === 'xiaohongshu') {
+        if (input.platform === 'xhs') {
           link = `https://www.xiaohongshu.com/explore/${input.workId}`
         } else if (input.platform === 'pixiv') {
           link = `https://www.pixiv.net/artworks/${input.workId}`
@@ -557,7 +557,7 @@ export class Application {
       }
       case 'copyAuthorLink': {
         const link =
-          input.platform === 'xiaohongshu'
+          input.platform === 'xhs'
             ? `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(input.secUid)}`
             : input.platform === 'pixiv'
               ? `https://www.pixiv.net/users/${encodeURIComponent(input.secUid)}`

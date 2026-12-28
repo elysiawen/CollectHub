@@ -246,7 +246,7 @@ const validPath = (path: string): string => {
   return normalized || '/'
 }
 
-export class XiaohongshuEngine {
+export class XhsEngine {
   private readonly states = new Map<string, AccountEngine>()
   private attention: ((event: AttentionEvent) => void) | null = null
 
