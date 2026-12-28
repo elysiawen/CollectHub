@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bookmark, Folder } from 'lucide-react'
+import { Bookmark, ChevronDown, Folder, Pin, PinOff } from 'lucide-react'
 import {
   platformLabel,
   type Account,
@@ -11,11 +11,98 @@ import type { Notify, SortOption } from './LibraryUI'
 import { WorkBrowserPage } from './WorkBrowserPage'
 import type { QueueEntry } from './Player'
 import { readViewState, writeViewState } from '../viewState'
+import { readLocal, writeLocal } from '../localStore'
 
 const SORT_OPTIONS: SortOption[] = [
   { value: 'published', label: '按发布时间' },
   { value: 'collected', label: '按收藏先后' }
 ]
+
+function FolderSelect(props: {
+  folders: FavoriteFolder[]
+  folderId: string | null
+  totalAll: number
+  onChange: (next: string | null) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  const current = props.folderId
+    ? props.folders.find((folder) => folder.id === props.folderId) ?? null
+    : null
+  const label = props.folderId ? (current?.title ?? '收藏夹') : '全部收藏'
+  const count = props.folderId ? current?.localCount : props.totalAll
+  const options = [
+    { id: null as string | null, title: '全部收藏', count: props.totalAll },
+    ...props.folders.map((folder) => ({
+      id: folder.id as string | null,
+      title: folder.title,
+      count: folder.localCount
+    }))
+  ]
+
+  return (
+    <div className="folder-select" ref={rootRef}>
+      <button
+        type="button"
+        className={`folder-select-btn ${open ? 'open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Bookmark size={14} />
+        <span className="folder-select-label">{label}</span>
+        {count !== undefined ? <span className="folder-select-count">{count}</span> : null}
+        <ChevronDown size={14} className="folder-select-arrow" />
+      </button>
+      {open ? (
+        <div className="folder-select-menu" role="listbox" aria-label="收藏夹">
+          {options.map((option) => {
+            const active = option.id === props.folderId
+            return (
+              <button
+                key={option.id ?? '__all'}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`folder-select-item ${active ? 'active' : ''}`}
+                onClick={() => {
+                  props.onChange(option.id)
+                  setOpen(false)
+                }}
+              >
+                {option.id === null ? <Bookmark size={14} /> : <Folder size={14} />}
+                <span className="folder-select-title">{option.title}</span>
+                {option.count !== undefined ? (
+                  <span className="folder-select-count">{option.count}</span>
+                ) : null}
+              </button>
+            )
+          })}
+          {!props.folders.length ? (
+            <div className="folder-select-empty">同步后会在这里显示收藏夹</div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 export function FavoritesPage(props: {
   snapshot: Snapshot
@@ -31,6 +118,7 @@ export function FavoritesPage(props: {
   const [folders, setFolders] = useState<FavoriteFolder[]>([])
   const [totalAll, setTotalAll] = useState(0)
   const [foldersLoaded, setFoldersLoaded] = useState(false)
+  const [pinned, setPinned] = useState(() => readLocal<unknown>('favoritesFolderPinned', false) === true)
   const folderViewKey = `favorites-folder:${accountId ?? ''}`
   const [folderId, setFolderId] = useState<string | null>(
     () => readViewState<{ folderId: string | null }>(folderViewKey).folderId ?? null
@@ -40,6 +128,11 @@ export function FavoritesPage(props: {
   const changeFolder = (next: string | null) => {
     setFolderId(next)
     writeViewState(folderViewKey, { folderId: next })
+  }
+
+  const changePinned = (next: boolean) => {
+    setPinned(next)
+    writeLocal('favoritesFolderPinned', next)
   }
 
   useEffect(() => {
@@ -123,39 +216,70 @@ export function FavoritesPage(props: {
           ? '同步收藏夹列表'
           : `同步收藏夹「${task?.folderTitle ?? ''}」（${task?.foldersDone ?? 0}/${task?.foldersTotal ?? 0}）`
 
-  const sidebar = showFolders ? (
-    <div className="side-list">
-      <div className="side-list-head">
-        <span>收藏夹</span>
-        <span>{folders.length ? `${folders.length} 个` : ''}</span>
-      </div>
-      <button
-        className={`side-list-item ${folderId === null ? 'active' : ''}`}
-        onClick={() => changeFolder(null)}
-      >
-        <Bookmark size={14} />
-        <span className="side-list-title">全部收藏</span>
-        <span className="side-list-count">{totalAll}</span>
-      </button>
-      {folders.map((folder) => (
-        <button
-          key={folder.id}
-          className={`side-list-item ${folderId === folder.id ? 'active' : ''}`}
-          onClick={() => changeFolder(folder.id)}
-          title={`${folder.title}（平台显示 ${folder.remoteCount} 个）`}
-        >
-          <Folder size={14} />
-          <span className="side-list-title">{folder.title}</span>
-          <span className="side-list-count">{folder.localCount}</span>
-        </button>
-      ))}
-      {!folders.length ? (
-        <div className="side-list-head" style={{ paddingTop: 6 }}>
-          同步后会在这里显示收藏夹
+  const folderSidebar =
+    showFolders && pinned ? (
+      <div className="side-list">
+        <div className="side-list-head">
+          <span>收藏夹</span>
+          <div className="row-gap">
+            <span>{folders.length ? `${folders.length} 个` : ''}</span>
+            <button
+              type="button"
+              className="icon-btn sm"
+              title="取消固定，改回顶部下拉"
+              onClick={() => changePinned(false)}
+            >
+              <PinOff size={13} />
+            </button>
+          </div>
         </div>
-      ) : null}
-    </div>
-  ) : null
+        <button
+          className={`side-list-item ${folderId === null ? 'active' : ''}`}
+          onClick={() => changeFolder(null)}
+        >
+          <Bookmark size={14} />
+          <span className="side-list-title">全部收藏</span>
+          <span className="side-list-count">{totalAll}</span>
+        </button>
+        {folders.map((folder) => (
+          <button
+            key={folder.id}
+            className={`side-list-item ${folderId === folder.id ? 'active' : ''}`}
+            onClick={() => changeFolder(folder.id)}
+            title={`${folder.title}（平台显示 ${folder.remoteCount} 个）`}
+          >
+            <Folder size={14} />
+            <span className="side-list-title">{folder.title}</span>
+            <span className="side-list-count">{folder.localCount}</span>
+          </button>
+        ))}
+        {!folders.length ? (
+          <div className="side-list-head" style={{ paddingTop: 6 }}>
+            同步后会在这里显示收藏夹
+          </div>
+        ) : null}
+      </div>
+    ) : null
+
+  const folderSelect =
+    showFolders && !pinned ? (
+      <div className="folder-select-row">
+        <FolderSelect
+          folders={folders}
+          folderId={folderId}
+          totalAll={totalAll}
+          onChange={changeFolder}
+        />
+        <button
+          type="button"
+          className="icon-btn sm"
+          title="固定到侧栏"
+          onClick={() => changePinned(true)}
+        >
+          <Pin size={13} />
+        </button>
+      </div>
+    ) : null
 
   const folderTitle = folders.find((folder) => folder.id === folderId)?.title ?? folderId
 
@@ -199,7 +323,8 @@ export function FavoritesPage(props: {
           : '换个关键词或筛选条件试试。'
       }
       emptyShowActions={!folderId}
-      sidebar={sidebar}
+      sidebar={folderSidebar}
+      titleAccessory={folderSelect}
       startTask={startTask}
       controlTask={controlTask}
       login={login}

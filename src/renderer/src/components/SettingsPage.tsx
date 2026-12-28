@@ -34,6 +34,7 @@ import {
   readPlaybackPreferences,
   type PlaybackPreferencesPatch
 } from '../uiPrefs'
+import { readLocal, writeLocal } from '../localStore'
 import { Dialog } from './Dialog'
 
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
@@ -70,6 +71,14 @@ export function SettingsPage(props: {
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null)
   const [cleanConfirm, setCleanConfirm] = useState(false)
   const [update, setUpdate] = useState<UpdateState | null>(null)
+  const [favoritesPinned, setFavoritesPinned] = useState(
+    () => readLocal<unknown>('favoritesFolderPinned', false) === true
+  )
+
+  const changeFavoritesPinned = (enabled: boolean) => {
+    setFavoritesPinned(enabled)
+    writeLocal('favoritesFolderPinned', enabled)
+  }
 
   useEffect(() => {
     let alive = true
@@ -323,7 +332,7 @@ export function SettingsPage(props: {
           <div className="setting-row">
             <div className="setting-label">
               <b>关闭按钮最小化到托盘</b>
-              <small>开启后点击窗口关闭按钮会隐藏到系统托盘；可从托盘图标恢复窗口或退出应用。</small>
+              <small>开启后点击窗口关闭按钮会隐藏到系统托盘；托盘图标始终显示，可从托盘恢复窗口或退出应用。</small>
             </div>
             <div className="setting-control">
               <span className="muted" style={{ fontSize: 12 }}>
@@ -351,6 +360,28 @@ export function SettingsPage(props: {
               </span>
               外观与播放默认值
             </h2>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-label">
+              <b>收藏夹固定到侧栏</b>
+              <small>开启后，喜欢 / 收藏页的收藏夹列表固定显示在左侧；关闭则显示为标题旁的下拉选择器。</small>
+            </div>
+            <div className="setting-control">
+              <span className="muted" style={{ fontSize: 12 }}>
+                {favoritesPinned ? '已开启' : '已关闭'}
+              </span>
+              <label className="switch" title="收藏夹固定到侧栏">
+                <input
+                  type="checkbox"
+                  checked={favoritesPinned}
+                  onChange={(event) => changeFavoritesPinned(event.target.checked)}
+                />
+                <span className="switch-track">
+                  <span className="switch-thumb" />
+                </span>
+              </label>
+            </div>
           </div>
 
           <div className="setting-row">

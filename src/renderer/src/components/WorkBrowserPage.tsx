@@ -76,6 +76,7 @@ export function WorkBrowserPage(props: {
   emptyDescription: (isDefault: boolean) => string
   emptyShowActions?: boolean
   sidebar?: ReactNode
+  titleAccessory?: ReactNode
 
   startTask: (mode: 'new' | 'full') => Promise<void>
   controlTask: (action: 'pause' | 'resume' | 'stop') => Promise<void>
@@ -408,6 +409,7 @@ export function WorkBrowserPage(props: {
       <PageHeader
         title={props.title}
         subtitle={subtitle}
+        titleAccessory={props.titleAccessory}
         status={
           <TaskStatusBanner
             kind={props.kind}

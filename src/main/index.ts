@@ -319,7 +319,6 @@ function showMainWindow(): void {
     mainWindow.show()
     mainWindow.focus()
   }
-  destroyTray()
 }
 
 function ensureTray(): void {
@@ -595,6 +594,7 @@ if (!gotLock) {
       updateService!.installUpdate()
     })
     mainWindow = createMainWindow()
+    ensureTray()
     void updateService?.checkForUpdates()
   })
 

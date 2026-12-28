@@ -36,11 +36,15 @@ export function PageHeader(props: {
   subtitle: ReactNode
   status?: ReactNode
   actions?: ReactNode
+  titleAccessory?: ReactNode
 }) {
   return (
     <div className="page-header">
       <div>
-        <h1 className="page-title">{props.title}</h1>
+        <div className="page-title-row">
+          <h1 className="page-title">{props.title}</h1>
+          {props.titleAccessory}
+        </div>
         <p className="page-sub">{props.subtitle}</p>
       </div>
       {props.status}

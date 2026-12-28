@@ -185,7 +185,7 @@ export class DouyinEngine {
       const result = await Promise.race([
         this.executeInPage<Partial<PageState> | null>(win, pageStateScript),
         new Promise<null>((resolve) => {
-          timeout = setTimeout(() => resolve(null), 1500)
+          timeout = setTimeout(() => resolve(null), 2500)
         })
       ])
       if (this.states.get(accountId) !== state || state.window !== win || state.generation !== generation)
@@ -195,6 +195,18 @@ export class DouyinEngine {
       return { ready: false, captcha: false }
     } finally {
       if (timeout) clearTimeout(timeout)
+    }
+  }
+
+  private async waitForPageReady(accountId: string, timeoutMs = 5000): Promise<PageState> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const state = this.states.get(accountId)
+      if (!state?.window || state.window.isDestroyed()) return { ready: false, captcha: false }
+      const page = await this.pageState(accountId)
+      if (page.ready || page.captcha) return page
+      if (Date.now() >= deadline) return page
+      await new Promise((resolve) => setTimeout(resolve, 150))
     }
   }
 
@@ -462,7 +474,7 @@ export class DouyinEngine {
       win = await Promise.race([ready, cancelled])
       if (this.states.get(accountId) !== state || state.window !== win)
         throw new AppError('CANCELLED', '账号已变化，请求已取消。')
-      const before = await this.pageState(accountId)
+      const before = await Promise.race([this.waitForPageReady(accountId), cancelled])
       if (!before.ready) throw new AppError('BROWSER_NOT_READY', '抖音页面尚未就绪，请稍候再试。')
       if (before.captcha)
         throw new AppError('VERIFICATION_REQUIRED', '检测到安全验证，请打开抖音窗口完成验证后继续。')
