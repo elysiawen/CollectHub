@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Bookmark, Folder } from 'lucide-react'
 import {
   platformLabel,
@@ -10,6 +10,7 @@ import { call } from '../api'
 import type { Notify, SortOption } from './LibraryUI'
 import { WorkBrowserPage } from './WorkBrowserPage'
 import type { QueueEntry } from './Player'
+import { readViewState, writeViewState } from '../viewState'
 
 const SORT_OPTIONS: SortOption[] = [
   { value: 'published', label: '按发布时间' },
@@ -29,11 +30,26 @@ export function FavoritesPage(props: {
     accountId && snapshot.favorites?.accountId === accountId ? snapshot.favorites : null
   const [folders, setFolders] = useState<FavoriteFolder[]>([])
   const [totalAll, setTotalAll] = useState(0)
-  const [folderId, setFolderId] = useState<string | null>(null)
+  const [foldersLoaded, setFoldersLoaded] = useState(false)
+  const folderViewKey = `favorites-folder:${accountId ?? ''}`
+  const [folderId, setFolderId] = useState<string | null>(
+    () => readViewState<{ folderId: string | null }>(folderViewKey).folderId ?? null
+  )
+  const previousAccountRef = useRef(accountId)
+
+  const changeFolder = (next: string | null) => {
+    setFolderId(next)
+    writeViewState(folderViewKey, { folderId: next })
+  }
 
   useEffect(() => {
-    setFolderId(null)
-  }, [accountId])
+    if (previousAccountRef.current === accountId) return
+    previousAccountRef.current = accountId
+    setFolders([])
+    setFoldersLoaded(false)
+    setTotalAll(0)
+    setFolderId(readViewState<{ folderId: string | null }>(folderViewKey).folderId ?? null)
+  }, [accountId, folderViewKey])
 
   useEffect(() => {
     if (!accountId) {
@@ -44,9 +60,14 @@ export function FavoritesPage(props: {
     let cancelled = false
     call('favoriteFolders', { accountId })
       .then((list) => {
-        if (!cancelled) setFolders(list)
+        if (!cancelled) {
+          setFolders(list)
+          setFoldersLoaded(true)
+        }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!cancelled) setFoldersLoaded(true)
+      })
     call('query', { scope: 'favorites', accountId, offset: 0, limit: 1 })
       .then((page) => {
         if (!cancelled) setTotalAll(page.total)
@@ -58,10 +79,11 @@ export function FavoritesPage(props: {
   }, [accountId, task?.updatedAt, snapshot.libraryRevision])
 
   useEffect(() => {
-    if (folderId && folders.length && !folders.some((folder) => folder.id === folderId)) {
-      setFolderId(null)
+    if (foldersLoaded && folderId && !folders.some((folder) => folder.id === folderId)) {
+      changeFolder(null)
     }
-  }, [folders, folderId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foldersLoaded, folders, folderId])
 
   const startTask = async (mode: 'new' | 'full') => {
     if (!account) return
@@ -109,7 +131,7 @@ export function FavoritesPage(props: {
       </div>
       <button
         className={`side-list-item ${folderId === null ? 'active' : ''}`}
-        onClick={() => setFolderId(null)}
+        onClick={() => changeFolder(null)}
       >
         <Bookmark size={14} />
         <span className="side-list-title">全部收藏</span>
@@ -119,7 +141,7 @@ export function FavoritesPage(props: {
         <button
           key={folder.id}
           className={`side-list-item ${folderId === folder.id ? 'active' : ''}`}
-          onClick={() => setFolderId(folder.id)}
+          onClick={() => changeFolder(folder.id)}
           title={`${folder.title}（平台显示 ${folder.remoteCount} 个）`}
         >
           <Folder size={14} />

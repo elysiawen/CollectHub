@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
-import { PLATFORMS, platformLabel, type Account, type Snapshot } from '../../shared/contracts'
+import { PLATFORMS, platformLabel, type Account, type Snapshot, type Theme } from '../../shared/contracts'
 import { call, errorMessage } from './api'
 import iconUrl from './assets/icon.png'
 import { Sidebar, type PageId } from './components/Sidebar'
@@ -13,6 +13,13 @@ import { TasksPage } from './components/TasksPage'
 import { SettingsPage } from './components/SettingsPage'
 import type { QueueEntry } from './components/Player'
 import { Dialog } from './components/Dialog'
+import { readLocal, writeLocal } from './localStore'
+import {
+  readCloseToTray,
+  readTheme,
+  writeCloseToTray,
+  writeTheme
+} from './uiPrefs'
 
 type ToastKind = 'info' | 'success' | 'error'
 interface Toast {
@@ -22,6 +29,23 @@ interface Toast {
 }
 
 type Notify = (text: string, kind?: ToastKind) => void
+
+const PAGE_IDS: PageId[] = ['accounts', 'likes', 'favorites', 'local', 'tasks', 'settings']
+const storedExpandedAccounts = readLocal<unknown>('ui.expandedAccounts', null)
+
+function initialPage(): PageId {
+  const stored = readLocal<unknown>('ui.page', null)
+  return typeof stored === 'string' && PAGE_IDS.includes(stored as PageId)
+    ? (stored as PageId)
+    : 'accounts'
+}
+
+function initialExpandedAccounts(): Set<string> {
+  if (!Array.isArray(storedExpandedAccounts)) return new Set()
+  return new Set(
+    storedExpandedAccounts.filter((value): value is string => typeof value === 'string')
+  )
+}
 
 function AddAccountDialog(props: {
   busy: boolean
@@ -91,8 +115,10 @@ function AddAccountDialog(props: {
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [page, setPage] = useState<PageId>('accounts')
-  const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(new Set())
+  const [theme, setTheme] = useState<Theme>(readTheme)
+  const [closeToTray, setCloseToTray] = useState(readCloseToTray)
+  const [page, setPageState] = useState<PageId>(initialPage)
+  const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(initialExpandedAccounts)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [addOpen, setAddOpen] = useState(false)
   const [renameTarget, setRenameTarget] = useState<Account | null>(null)
@@ -100,7 +126,12 @@ export function App() {
   const [dialogBusy, setDialogBusy] = useState(false)
   const [pendingAccountId, setPendingAccountId] = useState<string | null>(null)
   const toastSeq = useRef(0)
-  const expandedInit = useRef(false)
+  const expandedInit = useRef(Array.isArray(storedExpandedAccounts))
+
+  const setPage = useCallback((next: PageId) => {
+    setPageState(next)
+    writeLocal('ui.page', next)
+  }, [])
 
   const notify: Notify = useCallback((text, kind = 'info') => {
     const id = (toastSeq.current += 1)
@@ -132,8 +163,20 @@ export function App() {
   }, [notify])
 
   useEffect(() => {
-    if (snapshot) document.documentElement.dataset.theme = snapshot.theme
-  }, [snapshot?.theme])
+    document.documentElement.dataset.theme = theme
+    writeTheme(theme)
+  }, [theme])
+
+  useEffect(() => {
+    writeCloseToTray(closeToTray)
+    void call('closeToTray', { enabled: closeToTray }).catch(() => undefined)
+  }, [closeToTray])
+
+  const snapshotLoaded = snapshot !== null
+  useEffect(() => {
+    if (!snapshotLoaded) return
+    writeLocal('ui.expandedAccounts', [...expandedAccounts])
+  }, [snapshotLoaded, expandedAccounts])
 
   const accounts = snapshot?.accounts ?? []
   const accountIds = accounts.map((account) => account.id).join(',')
@@ -420,7 +463,16 @@ export function App() {
             <LocalLibraryPage snapshot={snapshot} notify={notify} onPlay={openPlayer} />
           ) : null}
           {page === 'tasks' ? <TasksPage snapshot={snapshot} notify={notify} /> : null}
-          {page === 'settings' ? <SettingsPage snapshot={snapshot} notify={notify} /> : null}
+          {page === 'settings' ? (
+            <SettingsPage
+              snapshot={snapshot}
+              notify={notify}
+              theme={theme}
+              onThemeChange={setTheme}
+              closeToTray={closeToTray}
+              onCloseToTrayChange={setCloseToTray}
+            />
+          ) : null}
         </div>
       </main>
 

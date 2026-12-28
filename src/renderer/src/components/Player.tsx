@@ -38,6 +38,7 @@ import {
 } from '../../../shared/preferences'
 import { platformLabel } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
+import { patchPlaybackPreferences } from '../uiPrefs'
 import {
   fileKindLabel,
   formatBytes,
@@ -485,8 +486,12 @@ export function Player(props: {
   }, [hudInteractive, cursor, reloadKey, armHudHide])
 
   const persistVolume = useCallback((next: number) => {
-    void call('preferences', { patch: { playback: { volume: next } } }).catch(() => undefined)
+    patchPlaybackPreferences({ volume: next })
   }, [])
+
+  useEffect(() => {
+    patchPlaybackPreferences({ volume })
+  }, [volume])
 
   const queueVolumeSave = useCallback(
     (next: number) => {

@@ -21,6 +21,7 @@ import type {
 } from '../../src/shared/contracts'
 import type { DownloadFileSpec, DownloadItemMetaInput } from '../../src/main/storage/protocol'
 import { LOCAL_STORAGE_METHODS } from '../../src/main/storage/protocol'
+import { shortcutActionIds } from '../../src/shared/preferences'
 
 const REMOTE_ID = 'MS4wLjABAAAA_abcdefgh'
 const dirs: string[] = []
@@ -165,6 +166,33 @@ describe('Store accounts and preferences', () => {
     expect(store.call('accounts')).toEqual([])
     expect(store.call('setting', { key: `likeSeq:${accountId}` })).toBeNull()
     expect(store.call('setting', { key: 'activeAccountId' })).toBeNull()
+  })
+
+  it('cleans legacy settings by key and prefix while keeping download settings', () => {
+    const store = createStore()
+    store.call('theme', { theme: 'dark' })
+    store.call('updatePreferences', {
+      downloadRoot: '/data/media',
+      downloadContent: { cover: false },
+      playback: { volume: 0.4, speed: 1.5, seekStep: 8, shortcuts: { mute: 'KeyB' } }
+    })
+    const result = store.call('settingsClean', {
+      exactKeys: ['theme'],
+      prefixes: ['playback.', 'shortcut.']
+    }) as { removed: number }
+    expect(result.removed).toBe(1 + 3 + shortcutActionIds.length)
+    expect(store.call('setting', { key: 'theme' })).toBeNull()
+    expect(store.call('setting', { key: 'playback.volume' })).toBeNull()
+    expect(store.call('setting', { key: 'shortcut.mute' })).toBeNull()
+    const prefs = store.call('preferences') as {
+      downloadRoot: string
+      downloadContent: Record<string, boolean>
+      playback: { volume: number; speed: number; seekStep: number }
+    }
+    expect(prefs.playback).toMatchObject({ volume: 0.5, speed: 1, seekStep: 5 })
+    expect(prefs.downloadRoot).toBe('/data/media')
+    expect(prefs.downloadContent.cover).toBe(false)
+    expect(store.call('settingsClean', {})).toEqual({ removed: 0 })
   })
 })
 

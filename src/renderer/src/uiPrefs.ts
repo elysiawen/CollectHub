@@ -1,0 +1,52 @@
+import type { Theme } from '../../shared/contracts'
+import {
+  playbackPreferencesSchema,
+  type PlaybackPreferences
+} from '../../shared/preferences'
+import { readLocal, writeLocal } from './localStore'
+
+export type PlaybackPreferencesPatch = Partial<Omit<PlaybackPreferences, 'shortcuts'>> & {
+  shortcuts?: Partial<PlaybackPreferences['shortcuts']>
+}
+
+export function readTheme(): Theme {
+  return readLocal<unknown>('theme', null) === 'dark' ? 'dark' : 'light'
+}
+
+export function writeTheme(theme: Theme): void {
+  writeLocal('theme', theme)
+}
+
+export function readCloseToTray(): boolean {
+  return readLocal<unknown>('closeToTray', null) === true
+}
+
+export function writeCloseToTray(enabled: boolean): void {
+  writeLocal('closeToTray', enabled)
+}
+
+export function readPlaybackPreferences(): PlaybackPreferences {
+  const parsed = playbackPreferencesSchema.safeParse(
+    readLocal<unknown>('playbackPreferences', {})
+  )
+  return parsed.success ? parsed.data : playbackPreferencesSchema.parse({})
+}
+
+export function writePlaybackPreferences(preferences: PlaybackPreferences): void {
+  writeLocal('playbackPreferences', preferences)
+}
+
+export function patchPlaybackPreferences(
+  patch: PlaybackPreferencesPatch
+): PlaybackPreferences {
+  const current = readPlaybackPreferences()
+  const next = {
+    ...current,
+    ...patch,
+    ...(patch.shortcuts ? { shortcuts: { ...current.shortcuts, ...patch.shortcuts } } : {})
+  }
+  const parsed = playbackPreferencesSchema.safeParse(next)
+  const value = parsed.success ? parsed.data : current
+  writePlaybackPreferences(value)
+  return value
+}

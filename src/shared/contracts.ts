@@ -105,6 +105,7 @@ export const commands = {
 
   preferences: z.object({ patch: preferencesPatchSchema }),
   theme: z.object({ theme: themeSchema }),
+  closeToTray: z.object({ enabled: z.boolean() }),
   chooseDownloadRoot: z.object({}),
   importLocalLibrary: z.object({}),
   openFolder: z.object({
@@ -457,6 +458,14 @@ export interface Diagnostics {
   processes: { type: string; memoryMB: number }[]
 }
 
+export interface CleanupItemResult {
+  id: string
+  unit: string
+  count: number
+  freedBytes?: number
+  failed?: number
+}
+
 export interface Outputs {
   snapshot: Snapshot
   createAccount: Account
@@ -467,12 +476,7 @@ export interface Outputs {
   cancelAuth: null
   probeAccount: Account
   openAccountBrowser: null
-  cleanExpiredData: {
-    removed: number
-    freedBytes: number
-    failed: number
-    settingsCleaned: number
-  }
+  cleanExpiredData: { items: CleanupItemResult[] }
   query: LibraryPage
   matchingWorks: Work[]
   collectionStart: CollectionTask
@@ -485,6 +489,7 @@ export interface Outputs {
   savePlayback: null
   preferences: AppPreferences
   theme: null
+  closeToTray: null
   chooseDownloadRoot: { path: string } | null
   importLocalLibrary: {
     path: string

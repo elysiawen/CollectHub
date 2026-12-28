@@ -18,7 +18,7 @@ import {
 } from '../shared/preferences'
 import { AppError } from './errors'
 import { closeAccountBrowserWindow, openAccountBrowserWindow } from './account-browser'
-import { cleanupExpiredPartitions } from './expired-data'
+import { runExpiredDataCleanup } from './cleanup'
 import type { Database } from './storage/client'
 import { DouyinAdapter } from './platforms/douyin/adapter'
 import { DouyinEngine } from './platforms/douyin/engine'
@@ -48,6 +48,7 @@ export class Application {
   private readonly downloads: DownloadManager
   private readonly pixivEngine: PixivEngine
   private preferencesCache: AppPreferences | null = null
+  private closeToTrayEnabled = false
   private libraryRevision = 0
   private changeTimer: ReturnType<typeof setTimeout> | null = null
   private changePending = false
@@ -148,7 +149,7 @@ export class Application {
   }
 
   closeToTray(): boolean {
-    return this.preferencesCache?.closeToTray ?? false
+    return this.closeToTrayEnabled
   }
 
   async pixivMediaCookie(url: string): Promise<string | null> {
@@ -469,6 +470,9 @@ export class Application {
         await db.call('theme', { theme: input.theme })
         this.notify()
         return null
+      case 'closeToTray':
+        this.closeToTrayEnabled = input.enabled
+        return null
       case 'chooseDownloadRoot': {
         const selected = await this.pickDownloadRoot()
         return selected ? { path: selected } : null
@@ -585,11 +589,9 @@ export class Application {
         return diagnostics
       }
       case 'cleanExpiredData': {
-        const accounts = await db.call('accounts', undefined)
-        const accountIds = accounts.map((account) => account.id)
-        const cleanup = await cleanupExpiredPartitions(this.deps.userData, accountIds)
-        const settings = await db.call('orphanSettingsClean', { accountIds })
-        return { ...cleanup, settingsCleaned: settings.removed }
+        const result = await runExpiredDataCleanup({ userData: this.deps.userData, db })
+        this.preferencesCache = await db.call('preferences', undefined)
+        return result
       }
 
       case 'downloadStart': {

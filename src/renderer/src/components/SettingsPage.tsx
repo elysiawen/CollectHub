@@ -12,7 +12,13 @@ import {
   Sun,
   Trash2
 } from 'lucide-react'
-import type { AppPreferences, Diagnostics, Snapshot, UpdateState } from '../../../shared/contracts'
+import type {
+  AppPreferences,
+  Diagnostics,
+  Snapshot,
+  Theme,
+  UpdateState
+} from '../../../shared/contracts'
 import {
   keyLabel,
   playbackRates,
@@ -23,20 +29,17 @@ import {
 } from '../../../shared/preferences'
 import { call, errorMessage } from '../api'
 import { formatBytes } from '../format'
+import {
+  patchPlaybackPreferences,
+  readPlaybackPreferences,
+  type PlaybackPreferencesPatch
+} from '../uiPrefs'
 import { Dialog } from './Dialog'
 
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
 
 interface SettingsPatch {
   downloadContent?: Partial<AppPreferences['downloadContent']>
-  closeToTray?: boolean
-  playback?: {
-    speed?: number
-    continuous?: boolean
-    autoplay?: boolean
-    seekStep?: number
-    shortcuts?: Record<string, string>
-  }
 }
 
 const CONTENT_ITEMS: {
@@ -51,9 +54,17 @@ const CONTENT_ITEMS: {
   { key: 'cover', label: '视频封面', hint: '仅视频 / 动图作品额外保存封面，图集直接保存原图' }
 ]
 
-export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
+export function SettingsPage(props: {
+  snapshot: Snapshot
+  notify: Notify
+  theme: Theme
+  onThemeChange: (theme: Theme) => void
+  closeToTray: boolean
+  onCloseToTrayChange: (enabled: boolean) => void
+}) {
   const { snapshot, notify } = props
   const prefs = snapshot.preferences
+  const [playback, setPlayback] = useState(readPlaybackPreferences)
   const [busy, setBusy] = useState<string | null>(null)
   const [recording, setRecording] = useState<ShortcutAction | null>(null)
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null)
@@ -85,6 +96,16 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
     }
   }
 
+  const savePlaybackPatch = (patch: PlaybackPreferencesPatch): boolean => {
+    try {
+      setPlayback(patchPlaybackPreferences(patch))
+      return true
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+      return false
+    }
+  }
+
   useEffect(() => {
     if (!recording) return
     const handler = (event: KeyboardEvent) => {
@@ -102,28 +123,22 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
         return
       }
       const conflict = shortcutActionIds.find(
-        (id) => id !== recording && prefs.playback.shortcuts[id] === key
+        (id) => id !== recording && playback.shortcuts[id] === key
       )
       if (conflict) {
         notify(`按键已被「${shortcutActions[conflict].label}」占用，请先修改那一项。`, 'error')
         return
       }
-      void savePatch({ playback: { shortcuts: { [recording]: key } } }).then((ok) => {
-        if (ok) setRecording(null)
-      })
+      if (savePlaybackPatch({ shortcuts: { [recording]: key } })) setRecording(null)
     }
     window.addEventListener('keydown', handler, true)
     return () => window.removeEventListener('keydown', handler, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recording, prefs])
+  }, [recording, playback])
 
-  const setTheme = async (theme: 'light' | 'dark') => {
-    if (snapshot.theme === theme) return
-    try {
-      await call('theme', { theme })
-    } catch (error) {
-      notify(errorMessage(error), 'error')
-    }
+  const setTheme = (theme: Theme) => {
+    if (props.theme === theme) return
+    props.onThemeChange(theme)
   }
 
   const chooseRoot = async () => {
@@ -161,8 +176,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
     const shortcuts = Object.fromEntries(
       shortcutActionIds.map((id) => [id, shortcutActions[id].key])
     )
-    const ok = await savePatch({ playback: { shortcuts } })
-    if (ok) notify('已恢复默认快捷键。', 'success')
+    if (savePlaybackPatch({ shortcuts })) notify('已恢复默认快捷键。', 'success')
   }
 
   const cleanExpired = async () => {
@@ -171,19 +185,24 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
       const result = await call('cleanExpiredData', {})
       setCleanConfirm(false)
       const parts: string[] = []
-      if (result.removed > 0)
-        parts.push(`清理 ${result.removed} 个过期账号分区，释放 ${formatBytes(result.freedBytes)}`)
-      if (result.settingsCleaned > 0)
-        parts.push(`清理 ${result.settingsCleaned} 项过期账号设置`)
+      let failed = 0
+      for (const item of result.items) {
+        if (item.count > 0) {
+          const freed =
+            item.freedBytes !== undefined ? `，释放 ${formatBytes(item.freedBytes)}` : ''
+          parts.push(`清理 ${item.count} ${item.unit}${freed}`)
+        }
+        failed += item.failed ?? 0
+      }
       const summary = parts.join('；')
-      if (result.failed > 0) {
+      if (failed > 0) {
         if (summary) {
           notify(
-            `已${summary}；另有 ${result.failed} 个过期分区暂时无法删除，请重启应用后再试。`,
+            `已${summary}；另有 ${failed} 个过期分区暂时无法删除，请重启应用后再试。`,
             'info'
           )
         } else {
-          notify(`${result.failed} 个过期分区暂时无法删除，请重启应用后再试。`, 'error')
+          notify(`${failed} 个过期分区暂时无法删除，请重启应用后再试。`, 'error')
         }
         return
       }
@@ -308,13 +327,13 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
             </div>
             <div className="setting-control">
               <span className="muted" style={{ fontSize: 12 }}>
-                {prefs.closeToTray ? '已开启' : '已关闭'}
+                {props.closeToTray ? '已开启' : '已关闭'}
               </span>
               <label className="switch" title="关闭按钮最小化到托盘">
                 <input
                   type="checkbox"
-                  checked={prefs.closeToTray}
-                  onChange={(event) => void savePatch({ closeToTray: event.target.checked })}
+                  checked={props.closeToTray}
+                  onChange={(event) => props.onCloseToTrayChange(event.target.checked)}
                 />
                 <span className="switch-track">
                   <span className="switch-thumb" />
@@ -342,14 +361,14 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
             <div className="setting-control">
               <div className="segmented" role="group" aria-label="主题">
                 <button
-                  className={snapshot.theme === 'light' ? 'active' : ''}
-                  onClick={() => void setTheme('light')}
+                  className={props.theme === 'light' ? 'active' : ''}
+                  onClick={() => setTheme('light')}
                 >
                   <Sun size={14} /> 浅色
                 </button>
                 <button
-                  className={snapshot.theme === 'dark' ? 'active' : ''}
-                  onClick={() => void setTheme('dark')}
+                  className={props.theme === 'dark' ? 'active' : ''}
+                  onClick={() => setTheme('dark')}
                 >
                   <Moon size={14} /> 深色
                 </button>
@@ -366,8 +385,8 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
               <select
                 className="select"
                 style={{ width: 132 }}
-                value={prefs.playback.speed}
-                onChange={(event) => void savePatch({ playback: { speed: Number(event.target.value) } })}
+                value={playback.speed}
+                onChange={(event) => savePlaybackPatch({ speed: Number(event.target.value) })}
               >
                 {playbackRates.map((rate) => (
                   <option key={rate} value={rate}>
@@ -390,10 +409,10 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
                   type="number"
                   min={1}
                   max={60}
-                  value={prefs.playback.seekStep}
+                  value={playback.seekStep}
                   onChange={(event) => {
                     const next = Math.round(Number(event.target.value))
-                    if (next >= 1 && next <= 60) void savePatch({ playback: { seekStep: next } })
+                    if (next >= 1 && next <= 60) savePlaybackPatch({ seekStep: next })
                   }}
                 />
                 <span className="muted">秒</span>
@@ -408,15 +427,13 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
             </div>
             <div className="setting-control">
               <span className="muted" style={{ fontSize: 12 }}>
-                {prefs.playback.autoplay ? '已开启' : '已关闭'}
+                {playback.autoplay ? '已开启' : '已关闭'}
               </span>
               <label className="switch" title="默认自动播放">
                 <input
                   type="checkbox"
-                  checked={prefs.playback.autoplay}
-                  onChange={(event) =>
-                    void savePatch({ playback: { autoplay: event.target.checked } })
-                  }
+                  checked={playback.autoplay}
+                  onChange={(event) => savePlaybackPatch({ autoplay: event.target.checked })}
                 />
                 <span className="switch-track">
                   <span className="switch-thumb" />
@@ -432,15 +449,13 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
             </div>
             <div className="setting-control">
               <span className="muted" style={{ fontSize: 12 }}>
-                {prefs.playback.continuous ? '已开启' : '已关闭'}
+                {playback.continuous ? '已开启' : '已关闭'}
               </span>
               <label className="switch" title="默认连续播放">
                 <input
                   type="checkbox"
-                  checked={prefs.playback.continuous}
-                  onChange={(event) =>
-                    void savePatch({ playback: { continuous: event.target.checked } })
-                  }
+                  checked={playback.continuous}
+                  onChange={(event) => savePlaybackPatch({ continuous: event.target.checked })}
                 />
                 <span className="switch-track">
                   <span className="switch-thumb" />
@@ -476,7 +491,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
                   className={`key-btn ${recording === id ? 'recording' : ''}`}
                   onClick={() => setRecording(recording === id ? null : id)}
                 >
-                  {recording === id ? '按下新按键…' : keyLabel(prefs.playback.shortcuts[id])}
+                  {recording === id ? '按下新按键…' : keyLabel(playback.shortcuts[id])}
                 </button>
               </div>
             ))}
@@ -558,7 +573,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
             <div className="setting-label">
               <b>本地数据</b>
               <small>
-                所有账号、喜欢 / 收藏、下载元数据与设置都保存在本地 SQLite 数据库中，不使用 JSON 文件存储业务数据。
+                账号、喜欢 / 收藏、下载记录、播放进度和下载设置保存在本地 SQLite 数据库；主题、播放偏好、窗口偏好与页面等界面状态保存在本地 localStorage。
               </small>
             </div>
             <div className="setting-control">
@@ -572,7 +587,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
             <div className="setting-label">
               <b>清理过期数据</b>
               <small>
-                删除已删除账号遗留的浏览器分区数据与缓存（Partitions 中不再使用的账号目录），不会影响当前账号和已下载文件。
+                删除已删除账号遗留的浏览器分区数据与缓存，并清理数据库中已迁到本地 localStorage 的主题、播放偏好、窗口偏好和快捷键旧值；不会影响当前账号、已下载文件和本地偏好。
               </small>
             </div>
             <div className="setting-control">
@@ -649,7 +664,7 @@ export function SettingsPage(props: { snapshot: Snapshot; notify: Notify }) {
           onConfirm={() => void cleanExpired()}
           onClose={() => setCleanConfirm(false)}
         >
-          将删除已删除账号在 Partitions 中遗留的浏览器分区目录（包括残留的 Cookie、缓存等），清理后无法恢复；当前账号和已下载文件不受影响。若某些文件仍被占用，可能需要重启应用后再清理。
+          将删除已删除账号在 Partitions 中遗留的浏览器分区目录（包括残留的 Cookie、缓存等），并清理数据库中已迁到本地 localStorage 的主题、播放偏好、窗口偏好和快捷键旧值；清理后无法恢复，当前账号、已下载文件和本地偏好不受影响。若某些文件仍被占用，可能需要重启应用后再清理。
         </Dialog>
       ) : null}
     </div>

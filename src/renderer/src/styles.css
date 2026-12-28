@@ -957,6 +957,29 @@ textarea.input {
   font-size: 12.5px;
 }
 
+.pager-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pager-jump input {
+  width: 52px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.pager-jump input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
 .empty {
   display: flex;
   flex-direction: column;

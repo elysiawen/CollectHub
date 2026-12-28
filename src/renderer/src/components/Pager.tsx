@@ -1,12 +1,32 @@
+import { useEffect, useState } from 'react'
+
 export function Pager(props: {
   total: number
   offset: number
   limit: number
   onChange: (offset: number) => void
 }) {
-  if (props.total <= props.limit) return null
   const page = Math.floor(props.offset / props.limit) + 1
   const pages = Math.max(1, Math.ceil(props.total / props.limit))
+  const [draft, setDraft] = useState(String(page))
+
+  useEffect(() => {
+    setDraft(String(page))
+  }, [page])
+
+  if (props.total <= props.limit) return null
+
+  function jump() {
+    const parsed = Number.parseInt(draft, 10)
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(page))
+      return
+    }
+    const target = Math.min(pages, Math.max(1, parsed))
+    setDraft(String(target))
+    if (target !== page) props.onChange((target - 1) * props.limit)
+  }
+
   return (
     <div className="pager">
       <button
@@ -26,6 +46,24 @@ export function Pager(props: {
       >
         下一页
       </button>
+      <label className="pager-jump">
+        跳至
+        <input
+          inputMode="numeric"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value.replace(/[^\d]/g, ''))}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') jump()
+          }}
+          onBlur={(event) => {
+            const next = event.relatedTarget
+            if (next instanceof HTMLElement && next.closest('.pager')) return
+            jump()
+          }}
+          aria-label="跳转到指定页"
+        />
+        / {pages} 页
+      </label>
     </div>
   )
 }

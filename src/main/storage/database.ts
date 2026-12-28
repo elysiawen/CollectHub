@@ -1530,6 +1530,23 @@ export class Store {
     })
   }
 
+  settingsClean(input: { exactKeys?: string[]; prefixes?: string[] }): { removed: number } {
+    if (this.mode !== 'online') throw new AppError('INVALID_COMMAND', '仅在线库支持清理过期设置。')
+    const exact = new Set(input.exactKeys ?? [])
+    const prefixes = input.prefixes ?? []
+    if (exact.size === 0 && prefixes.length === 0) return { removed: 0 }
+    let removed = 0
+    return this.tx(() => {
+      for (const row of this.rows('SELECT key FROM settings')) {
+        const key = String(row.key)
+        if (!exact.has(key) && !prefixes.some((prefix) => key.startsWith(prefix))) continue
+        this.deleteSetting(key)
+        removed += 1
+      }
+      return { removed }
+    })
+  }
+
   // -------------------------------------------------------------- playback
 
   playbackPosition(input: { platform: string; workId: string }): PlaybackPosition | null {
@@ -1657,6 +1674,8 @@ export class Store {
         return this.localAccountClear(input)
       case 'orphanSettingsClean':
         return this.orphanSettingsClean(input)
+      case 'settingsClean':
+        return this.settingsClean(input)
       case 'workType': {
         const row = this.row(
           'SELECT mediaType FROM works WHERE platform=? AND id=?',

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Download, Play, Plus, Shuffle } from 'lucide-react'
 import {
   platformLabel,
@@ -25,6 +25,7 @@ import {
 } from './LibraryUI'
 import { WorkCard } from './WorkCard'
 import type { QueueEntry } from './Player'
+import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 60
 
@@ -76,8 +77,12 @@ export function WorkBrowserPage(props: {
 }) {
   const { account, snapshot, notify, onPlay } = props
   const accountId = account?.id ?? null
-  const [filters, setFilters] = useState<Filters>(defaultFilters)
-  const [offset, setOffset] = useState(0)
+  const scopeKey = `${props.scope}:${props.folderId ?? ''}`
+  const viewKey = `${props.kind}:${accountId ?? ''}:${scopeKey}`
+  const [filters, setFilters] = useState<Filters>(
+    () => readViewState<{ filters: Filters }>(viewKey).filters ?? defaultFilters
+  )
+  const [offset, setOffset] = useState(() => readViewState(viewKey).offset ?? 0)
   const [data, setData] = useState<LibraryPage | null>(null)
   const [dataIdentity, setDataIdentity] = useState('')
   const [loading, setLoading] = useState(true)
@@ -85,8 +90,8 @@ export function WorkBrowserPage(props: {
   const [multiSelect, setMultiSelect] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; work: Work } | null>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
   const filterKey = useMemo(() => JSON.stringify(filtersToQuery(filters)), [filters])
-  const scopeKey = `${props.scope}:${props.folderId ?? ''}`
   const identityKey = `${accountId ?? ''}|${scopeKey}|${filterKey}|${offset}`
   const scopeFields =
     props.scope === 'folder' && props.folderId
@@ -95,21 +100,19 @@ export function WorkBrowserPage(props: {
         ? { scope: 'favorites' as const }
         : { scope: props.scope }
 
+  const previousViewKeyRef = useRef(viewKey)
   useEffect(() => {
-    setOffset(0)
+    if (previousViewKeyRef.current === viewKey) return
+    previousViewKeyRef.current = viewKey
+    const saved = readViewState<{ filters: Filters; offset: number }>(viewKey)
+    setFilters(saved.filters ?? defaultFilters)
+    setOffset(saved.offset ?? 0)
     setSelection(new Set())
     setMultiSelect(false)
-    setFilters(defaultFilters)
     setData(null)
     setMenu(null)
-  }, [accountId])
-
-  useEffect(() => {
-    setOffset(0)
-    setSelection(new Set())
-    setData(null)
-    setMenu(null)
-  }, [scopeKey])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewKey])
 
   useEffect(() => {
     if (!accountId) {
@@ -137,6 +140,7 @@ export function WorkBrowserPage(props: {
           )
           if (nextOffset !== offset) {
             setOffset(nextOffset)
+            writeViewState(viewKey, { offset: nextOffset, scrollTop: 0 })
             return
           }
         }
@@ -161,6 +165,7 @@ export function WorkBrowserPage(props: {
 
   const visibleData = dataIdentity === identityKey ? data : null
   const displayLoading = loading || (!!accountId && dataIdentity !== identityKey)
+  useRestoreScroll(viewKey, pageRef, !!visibleData)
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key)
@@ -177,6 +182,7 @@ export function WorkBrowserPage(props: {
     setFilters(next)
     setOffset(0)
     setSelection(new Set())
+    writeViewState(viewKey, { filters: next, offset: 0, scrollTop: 0 })
   }
 
   const toggle = (id: string) => {
@@ -334,7 +340,11 @@ export function WorkBrowserPage(props: {
   )
 
   return (
-    <div className="page">
+    <div
+      className="page"
+      ref={pageRef}
+      onScroll={(event) => writeViewState(viewKey, { scrollTop: event.currentTarget.scrollTop })}
+    >
       <PageHeader
         title={props.title}
         subtitle={subtitle}
@@ -447,6 +457,7 @@ export function WorkBrowserPage(props: {
               onPageChange={(next) => {
                 setOffset(next)
                 setSelection(new Set())
+                writeViewState(viewKey, { offset: next, scrollTop: 0 })
               }}
             />
           </div>

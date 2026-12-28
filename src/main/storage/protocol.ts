@@ -191,6 +191,7 @@ export interface Inputs {
   localRootSet: { root: string | null }
   localAccountClear: { accountId: string }
   orphanSettingsClean: { accountIds: string[] }
+  settingsClean: { exactKeys?: string[]; prefixes?: string[] }
 
   playbackPosition: { platform: string; workId: string }
   savePlayback: { platform: string; workId: string; position: PlaybackPosition }
@@ -329,6 +330,7 @@ export interface Replies {
   localRootSet: null
   localAccountClear: null
   orphanSettingsClean: { removed: number }
+  settingsClean: { removed: number }
 
   playbackPosition: PlaybackPosition | null
   savePlayback: null

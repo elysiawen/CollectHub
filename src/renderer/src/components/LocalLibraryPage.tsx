@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Download,
   Folder,
@@ -44,8 +44,10 @@ import {
   type SortOption
 } from './LibraryUI'
 import type { QueueEntry } from './Player'
+import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 48
+const VIEW_KEY = 'local'
 const SORT_OPTIONS: SortOption[] = [
   { value: 'downloaded', label: '按下载时间' },
   { value: 'published', label: '按发布时间' }
@@ -68,9 +70,13 @@ export function LocalLibraryPage(props: {
 }) {
   const { snapshot, notify, onPlay } = props
   const [folders, setFolders] = useState<DownloadFolder[]>([])
-  const [folderId, setFolderId] = useState<number | null>(null)
-  const [filters, setFilters] = useState<Filters>(defaultFilters)
-  const [offset, setOffset] = useState(0)
+  const [folderId, setFolderId] = useState<number | null>(
+    () => readViewState<{ folderId: number | null }>(VIEW_KEY).folderId ?? null
+  )
+  const [filters, setFilters] = useState<Filters>(
+    () => readViewState<{ filters: Filters }>(VIEW_KEY).filters ?? defaultFilters
+  )
+  const [offset, setOffset] = useState(() => readViewState(VIEW_KEY).offset ?? 0)
   const [rawData, setRawData] = useState<DownloadPage | null>(null)
   const [dataIdentity, setDataIdentity] = useState('')
   const [loading, setLoading] = useState(true)
@@ -78,6 +84,7 @@ export function LocalLibraryPage(props: {
   const [multiSelect, setMultiSelect] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; item: DownloadItemInfo } | null>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
 
   const [detail, setDetail] = useState<DownloadItemDetail | null>(null)
   const [detailFolders, setDetailFolders] = useState<DownloadFolder[]>([])
@@ -120,9 +127,11 @@ export function LocalLibraryPage(props: {
     void call('downloadFolders', {})
       .then((list) => {
         setFolders(list)
-        setFolderId((current) =>
-          current !== null && list.some((folder) => folder.id === current) ? current : null
-        )
+        setFolderId((current) => {
+          if (current === null || list.some((folder) => folder.id === current)) return current
+          writeViewState(VIEW_KEY, { folderId: null, offset: 0, scrollTop: 0 })
+          return null
+        })
       })
       .catch(() => undefined)
   }, [snapshot.libraryRevision])
@@ -147,6 +156,7 @@ export function LocalLibraryPage(props: {
           )
           if (nextOffset !== offset) {
             setOffset(nextOffset)
+            writeViewState(VIEW_KEY, { offset: nextOffset, scrollTop: 0 })
             return
           }
         }
@@ -171,17 +181,20 @@ export function LocalLibraryPage(props: {
 
   const data = dataIdentity === identityKey ? rawData : null
   const displayLoading = loading || dataIdentity !== identityKey
+  useRestoreScroll(VIEW_KEY, pageRef, !!data)
 
   const changeFolder = (next: number | null) => {
     setFolderId(next)
     setOffset(0)
     setSelection(new Set())
+    writeViewState(VIEW_KEY, { folderId: next, offset: 0, scrollTop: 0 })
   }
 
   const changeFilters = (next: Filters) => {
     setFilters(next)
     setOffset(0)
     setSelection(new Set())
+    writeViewState(VIEW_KEY, { filters: next, offset: 0, scrollTop: 0 })
   }
 
   const openFolder = async (item: { platform: string; workId: string }) => {
@@ -210,6 +223,7 @@ export function LocalLibraryPage(props: {
       setMultiSelect(false)
       setDetail(null)
       setOffset(0)
+      writeViewState(VIEW_KEY, { offset: 0, scrollTop: 0 })
       notify(
         `已导入本地库：${result.items} 个作品、${result.folders} 个分组（来自 ${result.path}）。`,
         'success'
@@ -500,7 +514,11 @@ export function LocalLibraryPage(props: {
   const addHasChanges = addChecks.size > 0 || !!addNewName.trim() || addHasRemovals
 
   return (
-    <div className="page">
+    <div
+      className="page"
+      ref={pageRef}
+      onScroll={(event) => writeViewState(VIEW_KEY, { scrollTop: event.currentTarget.scrollTop })}
+    >
       <PageHeader
         title="本地库"
         subtitle="全局本地库，跨账号共享。"
@@ -607,6 +625,7 @@ export function LocalLibraryPage(props: {
         onPageChange={(next) => {
           setOffset(next)
           setSelection(new Set())
+          writeViewState(VIEW_KEY, { offset: next, scrollTop: 0 })
         }}
         renderItem={(item) => {
           const key = keyOf(item)

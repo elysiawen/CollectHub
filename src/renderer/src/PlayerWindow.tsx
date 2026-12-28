@@ -3,6 +3,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-
 import type { PlayerQueueEntry } from '../../shared/contracts'
 import type { PlaybackPreferences } from '../../shared/preferences'
 import { call, errorMessage } from './api'
+import { readPlaybackPreferences } from './uiPrefs'
 import { Player, type QueueEntry } from './components/Player'
 import { TitleBar } from './components/TitleBar'
 
@@ -36,8 +37,8 @@ export function PlayerWindow() {
     document.documentElement.dataset.theme = 'dark'
     const sessionId = new URLSearchParams(window.location.search).get('session') ?? ''
     let alive = true
-    Promise.all([call('playerSession', { sessionId }), call('snapshot', {})])
-      .then(([loaded, snapshot]) => {
+    call('playerSession', { sessionId })
+      .then((loaded) => {
         if (!alive) return
         const entries: QueueEntry[] = loaded.entries.map((entry: PlayerQueueEntry) => ({
           platform: entry.platform,
@@ -51,7 +52,7 @@ export function PlayerWindow() {
         setSession({
           entries,
           startIndex: loaded.startIndex,
-          playback: snapshot.preferences.playback
+          playback: readPlaybackPreferences()
         })
       })
       .catch((err) => {
