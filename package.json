@@ -14,7 +14,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "pnpm typecheck && electron-vite build",
-    "package:win": "pnpm build && electron-builder --win --x64 --publish never"
+    "package:win": "pnpm build && electron-builder --win --x64 --arm64 --publish never",
+    "package:mac": "pnpm build && electron-builder --mac --x64 --arm64 --publish never",
+    "package:linux": "pnpm build && electron-builder --linux --x64 --arm64 --publish never"
   },
   "dependencies": {
     "json-bigint": "1.0.0",

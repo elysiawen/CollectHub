@@ -175,7 +175,21 @@ function attachWindowState(win: BrowserWindow): void {
   win.webContents.once('did-finish-load', send)
 }
 
+function appIconPath(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'icon.png') : resolve(__dirname, '../../build/icon.png')
+}
+
+function windowIconOption(): { icon?: string } {
+  const iconPath = appIconPath()
+  return existsSync(iconPath) ? { icon: iconPath } : {}
+}
+
 function createTrayIcon(): Electron.NativeImage {
+  const iconPath = appIconPath()
+  if (existsSync(iconPath)) {
+    const image = nativeImage.createFromPath(iconPath)
+    if (!image.isEmpty()) return image.resize({ width: 32, height: 32 })
+  }
   const size = 32
   const buffer = Buffer.alloc(size * size * 4)
   const put = (x: number, y: number, r: number, g: number, b: number) => {
@@ -264,6 +278,7 @@ function createMainWindow(): BrowserWindow {
     show: false,
     frame: false,
     title: 'CollectHub',
+    ...windowIconOption(),
     backgroundColor: '#f5f4f9',
     autoHideMenuBar: true,
     webPreferences: {
@@ -382,6 +397,7 @@ function createPlayerWindow(sessionId: string): BrowserWindow {
     show: false,
     frame: false,
     title: 'CollectHub 播放器',
+    ...windowIconOption(),
     backgroundColor: '#07060d',
     autoHideMenuBar: true,
     webPreferences: {

@@ -118,12 +118,8 @@ textarea {
 .titlebar-logo {
   width: 22px;
   height: 22px;
-  border-radius: 7px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
+  display: block;
+  object-fit: contain;
   flex: none;
 }
 .titlebar-title {
@@ -213,15 +209,9 @@ textarea {
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 11px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-weight: 800;
-  font-size: 15px;
-  box-shadow: 0 6px 18px rgba(47, 107, 255, 0.35);
+  display: block;
+  object-fit: contain;
+  flex: none;
 }
 .brand-name {
   font-size: 16px;
@@ -1392,8 +1382,6 @@ textarea.input {
   margin: 0 auto 14px;
   width: 54px;
   height: 54px;
-  border-radius: 16px;
-  font-size: 22px;
 }
 .onboarding-card h1 {
   font-size: 22px;

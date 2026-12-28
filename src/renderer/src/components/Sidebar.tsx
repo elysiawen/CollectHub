@@ -3,7 +3,6 @@ import {
   ChevronRight,
   Download,
   Heart,
-  Layers,
   ListVideo,
   Plus,
   Settings,
@@ -11,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { Account, Snapshot } from '../../../shared/contracts'
 import { platformLabel } from '../../../shared/contracts'
+import iconUrl from '../assets/icon.png'
 import { AccountAvatar } from './AccountAvatar'
 
 export type PageId = 'accounts' | 'likes' | 'favorites' | 'local' | 'tasks' | 'settings'
@@ -42,9 +42,7 @@ export function Sidebar(props: {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-mark">
-          <Layers size={19} />
-        </div>
+        <img className="brand-mark" src={iconUrl} alt="" draggable={false} />
         <div>
           <div className="brand-name">CollectHub</div>
           <div className="brand-sub">多平台收藏与下载</div>

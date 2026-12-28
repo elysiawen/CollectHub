@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Info, Layers, Loader2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
 import { PLATFORMS, platformLabel, type Account, type Snapshot } from '../../shared/contracts'
 import { call, errorMessage } from './api'
+import iconUrl from './assets/icon.png'
 import { Sidebar, type PageId } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
 import { AccountsPage } from './components/AccountsPage'
@@ -312,9 +313,7 @@ export function App() {
         <TitleBar title="CollectHub" />
         <div className="onboarding">
           <div className="onboarding-card">
-            <div className="brand-mark">
-              <Layers size={22} />
-            </div>
+            <img className="brand-mark" src={iconUrl} alt="" draggable={false} />
             <h1>CollectHub</h1>
             <p style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
               <Loader2 size={16} className="spin" /> 正在启动本地服务…

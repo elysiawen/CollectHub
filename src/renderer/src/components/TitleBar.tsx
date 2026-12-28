@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Copy, Layers, Minus, Square, X } from 'lucide-react'
+import { Copy, Minus, Square, X } from 'lucide-react'
 import type { WindowControlAction } from '../../../shared/contracts'
+import iconUrl from '../assets/icon.png'
 
 export function TitleBar(props: { title?: string }) {
   const [maximized, setMaximized] = useState(false)
@@ -20,9 +21,7 @@ export function TitleBar(props: { title?: string }) {
       }}
     >
       <div className="titlebar-brand">
-        <span className="titlebar-logo">
-          <Layers size={13} />
-        </span>
+        <img className="titlebar-logo" src={iconUrl} alt="" draggable={false} />
         <span className="titlebar-title">{props.title ?? 'CollectHub'}</span>
       </div>
       <div className="titlebar-controls">
