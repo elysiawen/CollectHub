@@ -454,8 +454,35 @@ export function Player(props: {
   const prefetchedTracksRef = useRef<Map<string, PlayerTrack>>(new Map())
   const volumeSaveTimerRef = useRef<number | null>(null)
   const pendingVolumeRef = useRef<number | null>(null)
+  const currentItemRef = useRef<HTMLButtonElement | null>(null)
+  const sideBodyRef = useRef<HTMLDivElement | null>(null)
 
   const currentEntry = entries[order[cursor] ?? -1] ?? null
+
+  const scrollCurrentIntoView = useCallback((align: 'center' | 'nearest') => {
+    const container = sideBodyRef.current
+    const item = currentItemRef.current
+    if (!container || !item) return
+    const box = container.getBoundingClientRect()
+    const rect = item.getBoundingClientRect()
+    if (align === 'center') {
+      container.scrollTop += rect.top - box.top - (box.height - rect.height) / 2
+    } else if (rect.top < box.top) {
+      container.scrollTop += rect.top - box.top
+    } else if (rect.bottom > box.bottom) {
+      container.scrollTop += rect.bottom - box.bottom
+    }
+  }, [])
+
+  useEffect(() => {
+    if (sidePanel !== 'playlist') return
+    scrollCurrentIntoView('center')
+  }, [sidePanel, scrollCurrentIntoView])
+
+  useEffect(() => {
+    if (sidePanel !== 'playlist') return
+    scrollCurrentIntoView('nearest')
+  }, [cursor, sidePanel, scrollCurrentIntoView])
   const currentInteractionKey = currentEntry
     ? `${currentEntry.accountId ?? ''}:${currentEntry.platform}:${currentEntry.workId}`
     : ''
@@ -1464,7 +1491,7 @@ export function Player(props: {
               </button>
             </div>
           </div>
-          <div className="player-side-body">
+          <div className="player-side-body" ref={sideBodyRef}>
             {order.length ? (
               order.map((entryIndex, position) => {
                 const entry = entries[entryIndex]
@@ -1472,6 +1499,7 @@ export function Player(props: {
                 return (
                   <button
                     key={`${entry.platform}:${entry.workId}:${position}`}
+                    ref={position === cursor ? currentItemRef : undefined}
                     className={`playlist-item ${position === cursor ? 'current' : ''}`}
                     onClick={() => goToPosition(position)}
                   >
