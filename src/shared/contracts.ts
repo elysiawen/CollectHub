@@ -157,6 +157,19 @@ export const commands = {
   downloadTasks: z.object({}),
   downloadTaskItems: z.object({ taskId: idSchema }),
   downloadClearHistory: z.object({}),
+  interactionStart: z.object({
+    accountId: idSchema,
+    action: z.enum(['unlike', 'unfavorite']),
+    source: z.string().max(200).optional(),
+    items: z.array(itemRefSchema).min(1).max(MAX_BATCH_DOWNLOAD)
+  }),
+  interactionControl: z.object({
+    taskId: idSchema,
+    action: z.enum(['pause', 'resume', 'stop', 'retry'])
+  }),
+  interactionTasks: z.object({}),
+  interactionTaskItems: z.object({ taskId: idSchema }),
+  interactionClearHistory: z.object({}),
   downloadQuery: querySchema,
   downloadItem: z.object({ platform: platformSchema, workId: workIdSchema }),
   downloadDelete: z.object({ platform: platformSchema, workId: workIdSchema }),
@@ -354,6 +367,48 @@ export interface DownloadTaskItem {
   updatedAt: number
 }
 
+export type InteractionAction = 'unlike' | 'unfavorite'
+export type InteractionTaskStatus = DownloadTaskStatus
+export type InteractionTaskItemStatus =
+  | 'pending'
+  | 'inflight'
+  | 'completed'
+  | 'skipped'
+  | 'failed'
+  | 'stopped'
+
+export interface InteractionTask {
+  id: string
+  accountId: string
+  platform: string
+  action: InteractionAction
+  source: string | null
+  status: InteractionTaskStatus
+  total: number
+  pending: number
+  inflight: number
+  success: number
+  skipped: number
+  failed: number
+  errorReason: string | null
+  createdAt: number
+  updatedAt: number
+  finishedAt: number | null
+}
+
+export interface InteractionTaskItem {
+  taskId: string
+  platform: string
+  workId: string
+  title: string
+  coverUrl: string | null
+  position: number
+  status: InteractionTaskItemStatus
+  reason: string | null
+  errorCode: string | null
+  updatedAt: number
+}
+
 export interface DownloadItemInfo {
   platform: string
   workId: string
@@ -443,6 +498,7 @@ export interface Snapshot {
   collection: CollectionTask | null
   favorites: FavoritesTask | null
   downloadTask: DownloadTask | null
+  interactionTask: InteractionTask | null
   downloadProgress: DownloadProgressSummary | null
   theme: Theme
   preferences: AppPreferences
@@ -513,6 +569,11 @@ export interface Outputs {
   downloadTasks: DownloadTask[]
   downloadTaskItems: DownloadTaskItem[]
   downloadClearHistory: null
+  interactionStart: InteractionTask
+  interactionControl: InteractionTask
+  interactionTasks: InteractionTask[]
+  interactionTaskItems: InteractionTaskItem[]
+  interactionClearHistory: null
   downloadQuery: DownloadPage
   downloadItem: DownloadItemDetail
   downloadDelete: null

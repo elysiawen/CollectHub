@@ -100,6 +100,7 @@ export function WorkBrowserPage(props: {
     work: Work
     action: 'unlike' | 'unfavorite'
   } | null>(null)
+  const [batchInteractConfirm, setBatchInteractConfirm] = useState(false)
   const pageRef = useRef<HTMLDivElement>(null)
   const filterKey = useMemo(() => JSON.stringify(filtersToQuery(filters)), [filters])
   const identityKey = `${accountId ?? ''}|${scopeKey}|${filterKey}|${offset}`
@@ -228,6 +229,29 @@ export function WorkBrowserPage(props: {
       await call('downloadStart', { accountId: account.id, source: props.source, items })
       notify(`已创建下载任务（${items.length} 个作品），可前往本地库查看进度。`, 'success')
       setSelection(new Set())
+    })
+  }
+
+  const interactSelected = () => {
+    if (!account || !selection.size || !canInteract) return
+    void run('interaction-selected', async () => {
+      const items = [...selection].map((workId) => ({
+        platform: account.platform,
+        workId
+      }))
+      await call('interactionStart', {
+        accountId: account.id,
+        action: interactionAction,
+        source: props.source,
+        items
+      })
+      setBatchInteractConfirm(false)
+      setSelection(new Set())
+      setMultiSelect(false)
+      notify(
+        `已创建${interactionAction === 'unlike' ? '取消喜欢' : '取消收藏'}任务（${items.length} 个作品），可前往任务中心查看进度。`,
+        'success'
+      )
     })
   }
 
@@ -458,13 +482,30 @@ export function WorkBrowserPage(props: {
                 </>
               }
               selectedActions={
-                <button
-                  className="btn btn-sm"
-                  disabled={busy === 'download-selected'}
-                  onClick={() => void downloadSelected()}
-                >
-                  <Download size={14} /> 下载所选 ({selection.size})
-                </button>
+                <>
+                  <button
+                    className="btn btn-sm"
+                    disabled={busy === 'download-selected'}
+                    onClick={() => void downloadSelected()}
+                  >
+                    <Download size={14} /> 下载所选 ({selection.size})
+                  </button>
+                  {canInteract ? (
+                    <button
+                      className="btn btn-sm btn-danger"
+                      disabled={busy === 'interaction-selected'}
+                      onClick={() => setBatchInteractConfirm(true)}
+                    >
+                      {interactionAction === 'unlike' ? (
+                        <HeartOff size={14} />
+                      ) : (
+                        <BookmarkX size={14} />
+                      )}
+                      {interactionAction === 'unlike' ? '取消所选喜欢' : '取消所选收藏'} (
+                      {selection.size})
+                    </button>
+                  ) : null}
+                </>
               }
             />
 
@@ -548,6 +589,24 @@ export function WorkBrowserPage(props: {
           {interactConfirm.action === 'unlike'
             ? `将在${platformLabel(account?.platform ?? '')}中取消喜欢「${interactConfirm.work.title || interactConfirm.work.id}」。本地只会从喜欢列表移除，不会删除已下载文件。`
             : `将在${platformLabel(account?.platform ?? '')}中取消收藏「${interactConfirm.work.title || interactConfirm.work.id}」。本地会从收藏和所有收藏夹中移除，不会删除已下载文件。`}
+        </Dialog>
+      ) : null}
+
+      {batchInteractConfirm ? (
+        <Dialog
+          variant="confirm"
+          title={interactionAction === 'unlike' ? '批量取消喜欢' : '批量取消收藏'}
+          danger
+          confirmLabel="创建取消任务"
+          busy={busy === 'interaction-selected'}
+          onConfirm={() => interactSelected()}
+          onClose={() => setBatchInteractConfirm(false)}
+        >
+          将在{platformLabel(account?.platform ?? '')}中处理已选的 {selection.size} 个作品。
+          {interactionAction === 'unlike'
+            ? '本地只会从喜欢列表移除；'
+            : '本地会从收藏和所有收藏夹中移除；'}
+          取消任务会在后台串行执行，可前往任务中心查看进度，且不会删除已下载文件。
         </Dialog>
       ) : null}
     </div>

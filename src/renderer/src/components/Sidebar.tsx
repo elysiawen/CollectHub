@@ -35,7 +35,10 @@ export function Sidebar(props: {
     likes: snapshot.collection?.status === 'running',
     favorites: snapshot.favorites?.status === 'running',
     tasks:
-      snapshot.downloadTask?.status === 'running' || snapshot.downloadTask?.status === 'waiting'
+      snapshot.downloadTask?.status === 'running' ||
+      snapshot.downloadTask?.status === 'waiting' ||
+      snapshot.interactionTask?.status === 'running' ||
+      snapshot.interactionTask?.status === 'waiting'
   }
   const accounts = snapshot.accounts
 
@@ -133,7 +136,7 @@ export function Sidebar(props: {
           onClick={() => props.onPage('tasks')}
         >
           <ListVideo size={17} />
-          下载任务
+          任务中心
           {dots.tasks ? <span className="nav-dot" /> : null}
         </button>
         <button

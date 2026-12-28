@@ -33,6 +33,7 @@ import { AuthService } from './services/auth'
 import { CollectionService } from './services/collection'
 import { FavoritesService } from './services/favorites'
 import { DownloadManager } from './services/downloads'
+import { InteractionTaskManager } from './services/interactions'
 
 const ACTIVE_ACCOUNT_KEY = 'activeAccountId'
 
@@ -47,6 +48,7 @@ export class Application {
   private readonly collection: CollectionService
   private readonly favorites: FavoritesService
   private readonly downloads: DownloadManager
+  private readonly interactions: InteractionTaskManager
   private readonly pixivEngine: PixivEngine
   private preferencesCache: AppPreferences | null = null
   private closeToTrayEnabled = false
@@ -139,6 +141,13 @@ export class Application {
       getDownloadRoot: () => this.downloadRoot(),
       getContentPrefs: () => this.contentPrefs(),
       onAuthRequired
+    })
+    this.interactions = new InteractionTaskManager({
+      db: this.deps.db,
+      changed: () => this.notify(),
+      onAuthRequired,
+      perform: (accountId, workId, action) =>
+        this.performInteraction(accountId, workId, action, false)
     })
     this.router.setAttentionHandler((event) => {
       if (event.type === 'closed') this.auth.handleWindowClosed(event.accountId)
@@ -284,6 +293,15 @@ export class Application {
       .sort((a, b) => a.createdAt - b.createdAt)
     const downloadTask =
       activeTasks.find((task) => task.status !== 'paused') ?? activeTasks[0] ?? tasks[0] ?? null
+    const interactionTasks = await db.call('interactionTasks', undefined)
+    const activeInteractionTasks = interactionTasks
+      .filter((task) => ['waiting', 'running', 'paused'].includes(task.status))
+      .sort((a, b) => a.createdAt - b.createdAt)
+    const interactionTask =
+      activeInteractionTasks.find((task) => task.status !== 'paused') ??
+      activeInteractionTasks[0] ??
+      interactionTasks[0] ??
+      null
     return {
       platform: activeAccount?.platform ?? 'douyin',
       accounts,
@@ -293,6 +311,7 @@ export class Application {
       collection,
       favorites,
       downloadTask,
+      interactionTask,
       downloadProgress: this.downloads.currentSummary(downloadTask?.id ?? null),
       theme,
       preferences,
@@ -352,6 +371,21 @@ export class Application {
           throw new AppError(
             'DOWNLOAD_BUSY',
             '该账号有未完成的下载任务，请先停止下载后再删除账号。'
+          )
+        }
+        const interactionTasks = await db.call('interactionTasks', undefined)
+        if (
+          interactionTasks.some(
+            (task) =>
+              task.accountId === account.id &&
+              (task.status === 'waiting' ||
+                task.status === 'running' ||
+                task.status === 'paused')
+          )
+        ) {
+          throw new AppError(
+            'TASK_BUSY',
+            '该账号有未完成的取消任务，请先停止任务后再删除账号。'
           )
         }
         closeAccountBrowserWindow(account.id)
@@ -639,6 +673,24 @@ export class Application {
         await db.call('downloadClearTasks', undefined)
         this.notify()
         return null
+      case 'interactionStart': {
+        const task = await this.interactions.start(input)
+        this.notify()
+        return task
+      }
+      case 'interactionControl': {
+        const task = await this.interactions.control(input)
+        this.notify()
+        return task
+      }
+      case 'interactionTasks':
+        return db.call('interactionTasks', undefined)
+      case 'interactionTaskItems':
+        return db.call('interactionTaskItems', { taskId: input.taskId })
+      case 'interactionClearHistory':
+        await db.call('interactionClearTasks', undefined)
+        this.notify()
+        return null
       case 'downloadQuery':
         return db.call('downloadQuery', input)
       case 'downloadItem': {
@@ -719,6 +771,15 @@ export class Application {
     workId: string,
     action: 'unlike' | 'unfavorite'
   ): Promise<{ changed: boolean }> {
+    return this.performInteraction(accountId, workId, action, true)
+  }
+
+  private async performInteraction(
+    accountId: string,
+    workId: string,
+    action: 'unlike' | 'unfavorite',
+    withAuthHint: boolean
+  ): Promise<{ changed: boolean }> {
     const db = this.deps.db
     const account = await db.call('account', { accountId })
     if (account.platform === 'pixiv' && action === 'unlike')
@@ -730,14 +791,17 @@ export class Application {
         'AUTH_REQUIRED',
         `请先登录并核验该${platformLabel(account.platform)}账号。`
       )
-    const result = await this.withAuthHint(accountId, async () => {
+    const execute = async () => {
       const identity = await this.router.fetchIdentity(accountId)
       if (identity.remoteId !== account.remoteId)
         throw new AppError('IDENTITY_MISMATCH', '当前登录身份与所选账号不一致，请重新登录该账号。')
       return action === 'unlike'
         ? this.router.unlike(accountId, workId)
         : this.router.unfavorite(accountId, workId)
-    })
+    }
+    const result = withAuthHint
+      ? await this.withAuthHint(accountId, execute)
+      : await execute()
     const removed =
       action === 'unlike'
         ? await db.call('accountItemRemove', {
@@ -805,6 +869,7 @@ export class Application {
     this.favorites.cancel()
     this.auth.cancel()
     this.router.release()
+    await this.interactions.shutdown()
     await this.downloads.shutdown()
     if (this.changeTimer) clearTimeout(this.changeTimer)
     await this.deps.db.close().catch(() => undefined)

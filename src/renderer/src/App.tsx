@@ -507,7 +507,7 @@ export function App() {
           onConfirm={() => void handleRemove()}
           onClose={() => setRemoveTarget(null)}
         >
-          确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录、下载任务记录与登录状态会从本机移除；全局本地库中的作品记录与已下载文件不会被删除。
+          确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录、下载与取消任务记录以及登录状态会从本机移除；全局本地库中的作品记录与已下载文件不会被删除。
         </Dialog>
       ) : null}
 

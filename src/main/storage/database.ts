@@ -12,6 +12,8 @@ import type {
   FavoriteFolder,
   FavoritesTask,
   Filter,
+  InteractionTask,
+  InteractionTaskItem,
   LibraryPage,
   PlaybackPosition,
   Query,
@@ -32,6 +34,7 @@ import { resolve } from 'node:path'
 import { LOCAL_STORAGE_METHODS, type PreferencesUpdate, type WorkSeed } from './protocol'
 import { AppError } from '../errors'
 import { DownloadStore } from './downloads'
+import { InteractionTaskStore } from './interactions'
 
 const SCHEMA_VERSION = 1
 const LOCAL_SCHEMA_VERSION = 1
@@ -40,6 +43,45 @@ const validCursor = (cursor: string): boolean => /^[A-Za-z0-9_=\-+/:.]{1,300}$/.
 const workYear = "CAST(strftime('%Y',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
 const workMonth = "CAST(strftime('%m',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
 const validWorkYear = `${workYear} BETWEEN ${MIN_LIBRARY_YEAR} AND ${MAX_LIBRARY_YEAR}`
+
+const interactionSchema = `
+CREATE TABLE IF NOT EXISTS interaction_tasks (
+  id TEXT PRIMARY KEY,
+  accountId TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  action TEXT NOT NULL,
+  source TEXT,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  pending INTEGER NOT NULL DEFAULT 0,
+  inflight INTEGER NOT NULL DEFAULT 0,
+  success INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  errorReason TEXT,
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL,
+  finishedAt INTEGER
+);
+CREATE INDEX IF NOT EXISTS interaction_tasks_queue
+  ON interaction_tasks(status, createdAt, id);
+CREATE TABLE IF NOT EXISTS interaction_task_items (
+  taskId TEXT NOT NULL REFERENCES interaction_tasks(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  coverUrl TEXT,
+  position INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  errorCode TEXT,
+  updatedAt INTEGER NOT NULL,
+  PRIMARY KEY(taskId, platform, workId),
+  UNIQUE(taskId, position)
+);
+CREATE INDEX IF NOT EXISTS interaction_task_items_status
+  ON interaction_task_items(taskId, status, position);
+`
 
 const onlineSchema = `
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -223,6 +265,7 @@ CREATE TABLE download_task_items (
   PRIMARY KEY(taskId, platform, workId),
   UNIQUE(taskId, position)
 );
+${interactionSchema}
 `
 
 const localSchema = `
@@ -362,6 +405,7 @@ export class Store {
   private readonly mode: 'online' | 'local'
   private readonly file: string
   private readonly downloads: DownloadStore
+  private readonly interactions: InteractionTaskStore
   private readonly tx: <T>(action: () => T) => T
 
   constructor(file: string, mode: 'online' | 'local' = 'online') {
@@ -407,7 +451,9 @@ export class Store {
           throw error
         }
       }
+      if (mode === 'online') this.db.exec(interactionSchema)
       this.downloads = new DownloadStore(this.db, this.tx)
+      this.interactions = new InteractionTaskStore(this.db, this.tx)
       const now = Date.now()
       if (mode === 'local') {
         this.db.prepare(`UPDATE local_files SET status='pending' WHERE status='downloading'`).run()
@@ -431,6 +477,16 @@ export class Store {
           )
           .run(now)
         this.db.prepare(`UPDATE download_task_items SET status='pending' WHERE status='inflight'`).run()
+        this.db
+          .prepare(
+            `UPDATE interaction_tasks SET status='paused', errorReason='应用退出或中断；可继续已取消的进度。', updatedAt=? WHERE status IN ('waiting','running')`
+          )
+          .run(now)
+        this.db
+          .prepare(
+            `UPDATE interaction_task_items SET status='pending' WHERE status='inflight'`
+          )
+          .run()
       }
     } catch (error) {
       this.db.close()
@@ -546,6 +602,12 @@ export class Store {
         )
         .run(input.accountId)
       this.db.prepare('DELETE FROM download_tasks WHERE accountId=?').run(input.accountId)
+      this.db
+        .prepare(
+          'DELETE FROM interaction_task_items WHERE taskId IN (SELECT id FROM interaction_tasks WHERE accountId=?)'
+        )
+        .run(input.accountId)
+      this.db.prepare('DELETE FROM interaction_tasks WHERE accountId=?').run(input.accountId)
       return null
     })
   }
@@ -1745,6 +1807,24 @@ export class Store {
         return this.downloads.recalcTask(input.taskId, input.now)
       case 'downloadClearTasks':
         return this.downloads.clearTasks()
+      case 'interactionCreateTask':
+        return this.interactions.createTask(input)
+      case 'interactionTasks':
+        return this.interactions.tasks()
+      case 'interactionTask':
+        return this.interactions.getTask(input.taskId)
+      case 'interactionTaskItems':
+        return this.interactions.taskItems(input.taskId)
+      case 'interactionNextTask':
+        return this.interactions.nextTask()
+      case 'interactionUpdateTask':
+        return this.interactions.updateTask(input)
+      case 'interactionTaskItemStatus':
+        return this.interactions.taskItemStatus(input)
+      case 'interactionRecalcTask':
+        return this.interactions.recalcTask(input.taskId, input.now)
+      case 'interactionClearTasks':
+        return this.interactions.clearTasks()
       case 'downloadSaveItemMeta':
         return this.downloads.saveItemMeta(input.platform, input.workId, input.sourceAccountId, input.meta, input.now)
       case 'downloadEnsureItem':
@@ -1801,5 +1881,7 @@ export type {
   DownloadItemInfo,
   DownloadPage,
   DownloadTask,
-  DownloadTaskItem
+  DownloadTaskItem,
+  InteractionTask,
+  InteractionTaskItem
 }

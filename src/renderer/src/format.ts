@@ -93,6 +93,31 @@ export function downloadStatusLabel(status: string): string {
   return map[status] ?? status
 }
 
+export function interactionStatusLabel(status: string): string {
+  const map: Record<string, string> = {
+    waiting: '排队中',
+    running: '处理中',
+    paused: '已暂停',
+    stopped: '已停止',
+    completed: '已完成',
+    partial: '部分完成',
+    failed: '失败'
+  }
+  return map[status] ?? status
+}
+
+export function interactionItemStatusLabel(status: string): string {
+  const map: Record<string, string> = {
+    pending: '等待中',
+    inflight: '处理中',
+    completed: '已完成',
+    skipped: '已跳过',
+    failed: '失败',
+    stopped: '已停止'
+  }
+  return map[status] ?? status
+}
+
 export function itemStatusLabel(status: string): string {
   const map: Record<string, string> = {
     queued: '排队中',

@@ -12,6 +12,9 @@ import type {
   FavoriteFolder,
   FavoritesTask,
   Filter,
+  InteractionAction,
+  InteractionTask,
+  InteractionTaskItem,
   LibraryPage,
   PlaybackPosition,
   Query,
@@ -230,6 +233,36 @@ export interface Inputs {
   }
   downloadRecalcTask: { taskId: string; now: number }
   downloadClearTasks: undefined
+  interactionCreateTask: {
+    id: string
+    accountId: string
+    platform: string
+    action: InteractionAction
+    source: string | null
+    items: { platform: string; workId: string; title?: string; coverUrl?: string | null }[]
+    now: number
+  }
+  interactionTasks: undefined
+  interactionTask: { taskId: string }
+  interactionTaskItems: { taskId: string }
+  interactionNextTask: undefined
+  interactionUpdateTask: {
+    taskId: string
+    status?: InteractionTask['status']
+    errorReason?: string | null
+    finishedAt?: number | null
+    expectStatus?: InteractionTask['status']
+  }
+  interactionTaskItemStatus: {
+    taskId: string
+    platform: string
+    workId: string
+    status: InteractionTaskItem['status']
+    reason?: string | null
+    errorCode?: string | null
+  }
+  interactionRecalcTask: { taskId: string; now: number }
+  interactionClearTasks: undefined
   downloadSaveItemMeta: {
     platform: string
     workId: string
@@ -351,6 +384,15 @@ export interface Replies {
   downloadTaskItemStatus: DownloadTaskItem
   downloadRecalcTask: DownloadTask
   downloadClearTasks: null
+  interactionCreateTask: InteractionTask
+  interactionTasks: InteractionTask[]
+  interactionTask: InteractionTask | null
+  interactionTaskItems: InteractionTaskItem[]
+  interactionNextTask: InteractionTask | null
+  interactionUpdateTask: InteractionTask
+  interactionTaskItemStatus: InteractionTaskItem
+  interactionRecalcTask: InteractionTask
+  interactionClearTasks: null
   downloadSaveItemMeta: null
   downloadEnsureItem: null
   downloadFileReset: null

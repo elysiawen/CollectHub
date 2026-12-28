@@ -510,7 +510,7 @@ export function SettingsPage(props: {
 
           <div className="setting-row">
             <div className="setting-label">
-              <b>当前版本 v{snapshot.version}</b>
+              <b>当前版本为 v{snapshot.version}</b>
               <small>
                 {update?.message ??
                   '从 GitHub Releases 获取新版本；检查更新会联网读取发布信息。'}
