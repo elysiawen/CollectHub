@@ -672,6 +672,48 @@ export interface XhsListSnapshot {
   hasMore?: boolean | null
 }
 
+export function findXhsSearchToken(snapshot: unknown, workId: string): string | null {
+  const seen = new Set<unknown>()
+  const tokenOf = (value: unknown): string | null => {
+    const entry = object(value)
+    const token = text(entry.token ?? entry.xsecToken ?? entry.xsec_token).trim()
+    return token && token.length <= 4096 ? token : null
+  }
+  const visit = (value: unknown, depth: number): string | null => {
+    if (!value || typeof value !== 'object' || depth > 12 || seen.has(value)) return null
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        const found = visit(child, depth + 1)
+        if (found) return found
+      }
+      return null
+    }
+    const entry = value as Obj
+    const id = text(entry.id ?? entry.noteId ?? entry.note_id ?? entry.noteID)
+    if (id === workId) {
+      const token =
+        tokenOf(entry) ??
+        tokenOf(entry.noteCard) ??
+        tokenOf(entry.note_card) ??
+        tokenOf(entry.note)
+      if (token) return token
+    }
+    for (const key of ['entries', 'items', 'notes', 'feeds', 'data', 'search']) {
+      if (key in entry) {
+        const found = visit(entry[key], depth + 1)
+        if (found) return found
+      }
+    }
+    for (const child of Object.values(entry)) {
+      const found = visit(child, depth + 1)
+      if (found) return found
+    }
+    return null
+  }
+  return visit(snapshot, 0)
+}
+
 /** Converts the notes already rendered by the profile page (SSR / prefetched) into a list page. */
 export function parseXhsSnapshot(
   snapshot: XhsListSnapshot,

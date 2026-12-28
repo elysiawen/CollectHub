@@ -2,7 +2,7 @@ import { BrowserWindow, session } from 'electron'
 import type { EngineState, EngineStatus } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type { AttentionEvent } from '../types'
-import type { XhsListSnapshot } from './parse'
+import { findXhsSearchToken, type XhsListSnapshot } from './parse'
 import { CHROME_USER_AGENT } from '../user-agent'
 
 type Obj = Record<string, any>
@@ -36,7 +36,7 @@ interface CapturedResponse {
   at: number
 }
 
-type SlotKind = 'main' | 'likes' | 'favorites'
+type SlotKind = 'main' | 'likes' | 'favorites' | 'search'
 
 interface WindowSlot {
   kind: SlotKind
@@ -60,6 +60,7 @@ interface AccountEngine {
   main: WindowSlot
   likes: WindowSlot
   favorites: WindowSlot
+  search: WindowSlot
 }
 
 const IDENTITY_SCRIPT = `(() => {
@@ -166,6 +167,40 @@ const LIST_SNAPSHOT_SCRIPT = `(() => {
     return JSON.stringify({ entries, cursor, hasMore });
   } catch (error) {
     return JSON.stringify({ entries: [], cursor: null, hasMore: null });
+  }
+})()`
+
+const SEARCH_TOKEN_SCRIPT = `(() => {
+  try {
+    const unwrap = (value) => {
+      let current = value;
+      for (let i = 0; i < 5; i += 1) {
+        if (!current || typeof current !== 'object') break;
+        if ('_rawValue' in current && current._rawValue !== undefined) { current = current._rawValue; continue; }
+        if ('_value' in current && current._value !== undefined) { current = current._value; continue; }
+        if (current.__v_isRef && 'value' in current) { current = current.value; continue; }
+        break;
+      }
+      return current;
+    };
+    const state = window.__INITIAL_STATE__;
+    const search = unwrap(state && state.search) || {};
+    const feeds = unwrap(search.feeds) || [];
+    const entries = [];
+    if (Array.isArray(feeds)) {
+      for (const itemRaw of feeds) {
+        const item = unwrap(itemRaw) || {};
+        const card = unwrap(item.noteCard ?? item.note_card ?? item.note) || {};
+        const id = item.id || card.noteId || card.note_id || card.id;
+        const token = item.xsecToken || item.xsec_token || card.xsecToken || card.xsec_token;
+        if (typeof id === 'string' && id && typeof token === 'string' && token) {
+          entries.push({ id, token });
+        }
+      }
+    }
+    return JSON.stringify({ entries });
+  } catch (error) {
+    return JSON.stringify({ entries: [] });
   }
 })()`
 
@@ -303,7 +338,8 @@ export class XiaohongshuEngine {
         cancelReason: null,
         main: this.makeSlot('main'),
         likes: this.makeSlot('likes'),
-        favorites: this.makeSlot('favorites')
+        favorites: this.makeSlot('favorites'),
+        search: this.makeSlot('search')
       }
       this.states.set(accountId, state)
     }
@@ -334,7 +370,7 @@ export class XiaohongshuEngine {
   }
 
   private hasVisibleWindow(state: AccountEngine): boolean {
-    return [state.main, state.likes, state.favorites].some(
+    return [state.main, state.likes, state.favorites, state.search].some(
       (slot) => slot.window && !slot.window.isDestroyed() && slot.window.isVisible()
     )
   }
@@ -409,6 +445,10 @@ export class XiaohongshuEngine {
       }
       if (path.startsWith('/explore/')) {
         if ((a.searchParams.get('xsec_token') ?? '') !== (b.searchParams.get('xsec_token') ?? ''))
+          return false
+      }
+      if (path === '/search_result') {
+        if ((a.searchParams.get('keyword') ?? '') !== (b.searchParams.get('keyword') ?? ''))
           return false
       }
       return true
@@ -669,11 +709,12 @@ export class XiaohongshuEngine {
   private async openSlotWindow(
     state: AccountEngine,
     slot: WindowSlot,
-    url: string
+    url: string,
+    forceReload = false
   ): Promise<BrowserWindow> {
     if (slot.starting) await slot.starting.catch(() => undefined)
     if (slot.window && !slot.window.isDestroyed() && state.status !== 'failed') {
-      if (!this.slotAtUrl(slot, url)) await this.loadSlotUrl(state, slot, url)
+      if (forceReload || !this.slotAtUrl(slot, url)) await this.loadSlotUrl(state, slot, url)
       return slot.window
     }
     if (slot.window) this.destroySlot(slot)
@@ -782,6 +823,7 @@ export class XiaohongshuEngine {
     this.destroySlot(state.main)
     this.destroySlot(state.likes)
     this.destroySlot(state.favorites)
+    this.destroySlot(state.search)
     this.states.delete(accountId)
     if (notify) this.changed()
   }
@@ -869,7 +911,8 @@ export class XiaohongshuEngine {
   async fetchNoteHtml(
     accountId: string,
     workId: string,
-    xsecToken: string | null
+    xsecToken: string | null,
+    xsecSource = 'pc_liked'
   ): Promise<string> {
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
@@ -887,7 +930,7 @@ export class XiaohongshuEngine {
           win = await this.openSlotWindow(state, main, `${XHS_ORIGIN}/explore`)
         }
         const query = xsecToken
-          ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_liked`
+          ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=${encodeURIComponent(xsecSource)}`
           : ''
         const url = `${XHS_ORIGIN}/explore/${encodeURIComponent(workId)}${query}`
         const script = `(async () => {
@@ -924,7 +967,8 @@ export class XiaohongshuEngine {
     accountId: string,
     workId: string,
     xsecToken: string | null,
-    cursor: string
+    cursor: string,
+    xsecSource = 'pc_liked'
   ): Promise<{ json: unknown | null; terminal: boolean; anchor: string }> {
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
@@ -932,7 +976,7 @@ export class XiaohongshuEngine {
       try {
         const endpoint = '/api/sns/web/v2/comment/page'
         const query = xsecToken
-          ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_liked`
+          ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=${encodeURIComponent(xsecSource)}`
           : ''
         const target = `${XHS_ORIGIN}/explore/${encodeURIComponent(workId)}${query}`
         const win = await this.openSlotWindow(state, state.main, target)
@@ -947,6 +991,47 @@ export class XiaohongshuEngine {
           60_000
         )
         return { ...result, anchor }
+      } finally {
+        this.endRequest(state)
+      }
+    })
+  }
+
+  searchNoteToken(accountId: string, keyword: string, workId: string): Promise<string | null> {
+    const state = this.stateFor(accountId)
+    return this.enqueue(state, async () => {
+      this.beginRequest(state)
+      try {
+        const query = keyword.trim().slice(0, 500)
+        if (!query || !/^[A-Za-z0-9_-]{6,64}$/.test(workId)) return null
+        const target = `${XHS_ORIGIN}/search_result?keyword=${encodeURIComponent(query)}&source=web_explore_feed`
+        const win = await this.openSlotWindow(state, state.search, target, true)
+        const deadline = Date.now() + 25_000
+        while (Date.now() < deadline) {
+          this.checkCancelled(state)
+          const captures = state.search.captures
+          const capture = [...captures].reverse().find(
+            (item) =>
+              item.path.includes('/search/') &&
+              item.path.includes('/notes') &&
+              item.json !== null
+          )
+          if (capture) {
+            const token = findXhsSearchToken(capture.json, workId)
+            if (token) return token
+          }
+          const raw = await this.executeJson<string>(win, SEARCH_TOKEN_SCRIPT)
+          if (typeof raw === 'string' && raw) {
+            try {
+              const token = findXhsSearchToken(JSON.parse(raw), workId)
+              if (token) return token
+            } catch {
+              /* retry until the search page finishes rendering */
+            }
+          }
+          await this.delay(state, 300)
+        }
+        return null
       } finally {
         this.endRequest(state)
       }

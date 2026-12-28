@@ -82,6 +82,12 @@ export class Application {
       },
       tokenOf: async (workId) =>
         (await this.deps.db.call('workToken', { platform: 'xiaohongshu', workId })) as string | null,
+      titleOf: async (workId) => {
+        const [seed] = await this.deps.db.call('workSeeds', {
+          items: [{ platform: 'xiaohongshu', workId }]
+        })
+        return seed?.title ?? null
+      },
       rememberToken: async (workId, token) => {
         await this.deps.db.call('saveWorkToken', { platform: 'xiaohongshu', workId, token })
       },

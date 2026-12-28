@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { DownloadContentPreferences } from '../../src/shared/preferences'
 import { AppError } from '../../src/main/errors'
+import { XiaohongshuAdapter } from '../../src/main/platforms/xiaohongshu/adapter'
 import {
   buildXhsDownloadPlan,
   buildXhsMedia,
+  findXhsSearchToken,
   normalizeXhsUrl,
   parseXhsCommentPage,
   parseXhsIdentity,
@@ -295,6 +297,39 @@ describe('xiaohongshu parse', () => {
     ).toThrow(AppError)
   })
 
+  it('finds a search token by exact note id', () => {
+    expect(
+      findXhsSearchToken(
+        {
+          entries: [
+            { id: 'other-note', token: 'other-token' },
+            { id: '6a9f840600000000260196aa', token: 'search-token' }
+          ]
+        },
+        '6a9f840600000000260196aa'
+      )
+    ).toBe('search-token')
+    expect(
+      findXhsSearchToken(
+        {
+          success: true,
+          code: 0,
+          data: {
+            items: [
+              {
+                id: '6a9f840600000000260196aa',
+                xsec_token: 'api-search-token',
+                note_card: { display_title: '测试视频' }
+              }
+            ]
+          }
+        },
+        '6a9f840600000000260196aa'
+      )
+    ).toBe('api-search-token')
+    expect(findXhsSearchToken({ entries: [] }, '6a9f840600000000260196aa')).toBeNull()
+  })
+
   it('parses SSR profile snapshots and uses last note id as next cursor', () => {
     const page = parseXhsSnapshot({
       entries: [
@@ -410,5 +445,97 @@ describe('xiaohongshu parse', () => {
       likes: 7,
       replies: 2
     })
+  })
+})
+
+describe('xiaohongshu token recovery', () => {
+  it('searches by title and uses pc_search when the list token is unavailable', async () => {
+    const fetchCalls: Array<{ token: string | null; source: string }> = []
+    const searchCalls: Array<{ keyword: string; workId: string }> = []
+    const remembered: Array<{ workId: string; token: string }> = []
+    const engine = {
+      fetchNoteHtml: async (
+        _accountId: string,
+        _workId: string,
+        token: string | null,
+        source = 'pc_liked'
+      ) => {
+        fetchCalls.push({ token, source })
+        if (token === 'SEARCH-token' && source === 'pc_search') {
+          return htmlWithState({
+            note: { noteDetailMap: { [noteFixture.noteId]: { note: noteFixture } } },
+            user: { loggedIn: true }
+          })
+        }
+        return '<html></html>'
+      },
+      searchNoteToken: async (_accountId: string, keyword: string, workId: string) => {
+        searchCalls.push({ keyword, workId })
+        return 'SEARCH-token'
+      },
+      captureListPage: async () => {
+        throw new Error('list unavailable')
+      }
+    } as unknown as ConstructorParameters<typeof XiaohongshuAdapter>[0]
+    const adapter = new XiaohongshuAdapter(engine, {
+      remoteIdOf: async () => '6396cb1b0000000026007d94',
+      tokenOf: async () => null,
+      titleOf: async () => '测试视频',
+      rememberToken: async (workId, token) => {
+        remembered.push({ workId, token })
+      },
+      listKindOf: async () => 'favorites'
+    })
+
+    const media = await adapter.fetchMedia('account', noteFixture.noteId)
+
+    expect(media.work.id).toBe(noteFixture.noteId)
+    expect(searchCalls).toEqual([{ keyword: '测试视频', workId: noteFixture.noteId }])
+    expect(fetchCalls.at(-1)).toEqual({ token: 'SEARCH-token', source: 'pc_search' })
+    expect(remembered).toContainEqual({ workId: noteFixture.noteId, token: 'SEARCH-token' })
+  })
+
+  it('refreshes a cached token when the detail request says it is unavailable', async () => {
+    const fetchCalls: Array<{ token: string | null; source: string }> = []
+    const remembered: Array<{ workId: string; token: string }> = []
+    const engine = {
+      fetchNoteHtml: async (
+        _accountId: string,
+        _workId: string,
+        token: string | null,
+        source = 'pc_liked'
+      ) => {
+        fetchCalls.push({ token, source })
+        if (token === 'EXPIRED-token')
+          throw new AppError('WORK_UNAVAILABLE', '作品不可访问')
+        if (token === 'FRESH-token' && source === 'pc_search') {
+          return htmlWithState({
+            note: { noteDetailMap: { [noteFixture.noteId]: { note: noteFixture } } },
+            user: { loggedIn: true }
+          })
+        }
+        return '<html></html>'
+      },
+      searchNoteToken: async () => 'FRESH-token',
+      captureListPage: async () => {
+        throw new Error('list unavailable')
+      }
+    } as unknown as ConstructorParameters<typeof XiaohongshuAdapter>[0]
+    const adapter = new XiaohongshuAdapter(engine, {
+      remoteIdOf: async () => '6396cb1b0000000026007d94',
+      tokenOf: async () => 'EXPIRED-token',
+      titleOf: async () => '测试视频',
+      rememberToken: async (workId, token) => {
+        remembered.push({ workId, token })
+      },
+      listKindOf: async () => 'favorites'
+    })
+
+    const media = await adapter.fetchMedia('account', noteFixture.noteId)
+
+    expect(media.work.id).toBe(noteFixture.noteId)
+    expect(fetchCalls[0]).toEqual({ token: 'EXPIRED-token', source: 'pc_liked' })
+    expect(fetchCalls.at(-1)).toEqual({ token: 'FRESH-token', source: 'pc_search' })
+    expect(remembered).toContainEqual({ workId: noteFixture.noteId, token: 'FRESH-token' })
   })
 })

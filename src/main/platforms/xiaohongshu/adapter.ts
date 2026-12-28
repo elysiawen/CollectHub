@@ -24,6 +24,7 @@ import {
 export interface XiaohongshuAdapterDeps {
   remoteIdOf?: (accountId: string) => Promise<string | null>
   tokenOf?: (workId: string) => Promise<string | null>
+  titleOf?: (workId: string) => Promise<string | null>
   rememberToken?: (workId: string, token: string) => Promise<void>
   listKindOf?: (accountId: string, workId: string) => Promise<'likes' | 'favorites' | null>
 }
@@ -32,6 +33,7 @@ export class XiaohongshuAdapter implements PlatformAdapter {
   readonly id = 'xiaohongshu'
   readonly label = '小红书'
   readonly mediaReferer = 'https://www.xiaohongshu.com/'
+  private readonly tokenSources = new Map<string, 'pc_liked' | 'pc_search'>()
 
   constructor(
     readonly engine: XiaohongshuEngine,
@@ -87,6 +89,15 @@ export class XiaohongshuAdapter implements PlatformAdapter {
     if (!this.deps.tokenOf) return null
     try {
       return await this.deps.tokenOf(workId)
+    } catch {
+      return null
+    }
+  }
+
+  private async titleFor(workId: string): Promise<string | null> {
+    if (!this.deps.titleOf) return null
+    try {
+      return (await this.deps.titleOf(workId))?.trim() || null
     } catch {
       return null
     }
@@ -163,63 +174,125 @@ export class XiaohongshuAdapter implements PlatformAdapter {
     return null
   }
 
-  private async refreshToken(accountId: string, workId: string): Promise<string | null> {
+  private async refreshToken(
+    accountId: string,
+    workId: string
+  ): Promise<{ token: string; source: 'pc_liked' | 'pc_search' } | null> {
     let kind: 'likes' | 'favorites' | null = null
     try {
       kind = this.deps.listKindOf ? await this.deps.listKindOf(accountId, workId) : null
     } catch {
       kind = null
     }
-    let remoteId: string
+    let remoteId: string | null = null
     try {
       remoteId = await this.resolveRemoteId(accountId)
     } catch {
-      return null
+      remoteId = null
     }
-    const sources: Array<'likes' | 'favorites'> =
-      kind === 'favorites' ? ['favorites', 'likes'] : ['likes', 'favorites']
-    for (const source of sources) {
-      try {
-        const token = await this.scanListForToken(accountId, remoteId, source, workId)
-        if (token) return token
-      } catch (error) {
-        if (
-          error instanceof AppError &&
-          (error.code === 'AUTH_REQUIRED' ||
-            error.code === 'VERIFICATION_REQUIRED' ||
-            error.code === 'CANCELLED')
-        )
-          throw error
+    if (remoteId) {
+      const sources: Array<'likes' | 'favorites'> =
+        kind === 'favorites' ? ['favorites', 'likes'] : ['likes', 'favorites']
+      for (const source of sources) {
+        try {
+          const token = await this.scanListForToken(accountId, remoteId, source, workId)
+          if (token) {
+            this.tokenSources.set(workId, 'pc_liked')
+            return { token, source: 'pc_liked' }
+          }
+        } catch (error) {
+          if (
+            error instanceof AppError &&
+            (error.code === 'AUTH_REQUIRED' ||
+              error.code === 'VERIFICATION_REQUIRED' ||
+              error.code === 'CANCELLED')
+          )
+            throw error
+        }
       }
+    }
+    const title = await this.titleFor(workId)
+    if (!title) return null
+    try {
+      const token = await this.engine.searchNoteToken(accountId, title, workId)
+      if (token) {
+        this.tokenSources.set(workId, 'pc_search')
+        return { token, source: 'pc_search' }
+      }
+    } catch (error) {
+      if (
+        error instanceof AppError &&
+        (error.code === 'AUTH_REQUIRED' ||
+          error.code === 'VERIFICATION_REQUIRED' ||
+          error.code === 'CANCELLED')
+      )
+        throw error
     }
     return null
   }
 
-  private async loadNote(accountId: string, workId: string) {
-    const token = await this.tokenFor(workId)
-    let parsed = parseXhsNoteHtml(
-      await this.engine.fetchNoteHtml(accountId, workId, token),
-      workId
-    )
-    if (!parsed.note && token) {
-      parsed = parseXhsNoteHtml(await this.engine.fetchNoteHtml(accountId, workId, null), workId)
+  private async fetchParsedNote(
+    accountId: string,
+    workId: string,
+    token: string | null,
+    source: 'pc_liked' | 'pc_search'
+  ): Promise<ReturnType<typeof parseXhsNoteHtml> | null> {
+    try {
+      return parseXhsNoteHtml(
+        await this.engine.fetchNoteHtml(accountId, workId, token, source),
+        workId
+      )
+    } catch (error) {
+      if (
+        error instanceof AppError &&
+        (error.code === 'WORK_UNAVAILABLE' ||
+          (token !== null && error.code === 'UPSTREAM_CHANGED'))
+      )
+        return null
+      throw error
     }
-    if (!parsed.note) {
-      if (parsed.loggedIn === false)
+  }
+
+  private async loadNote(accountId: string, workId: string) {
+    const storedToken = await this.tokenFor(workId)
+    let usedToken: string | null = null
+    let parsed = storedToken
+      ? await this.fetchParsedNote(
+          accountId,
+          workId,
+          storedToken,
+          this.tokenSources.get(workId) ?? 'pc_liked'
+        )
+      : null
+    if (parsed?.note) usedToken = storedToken
+    if (!parsed?.note) {
+      if (parsed?.loggedIn === false)
+        throw new AppError('AUTH_REQUIRED', '小红书登录状态已失效，请重新登录。', 'http.auth')
+      parsed = await this.fetchParsedNote(accountId, workId, null, 'pc_liked')
+      usedToken = null
+    }
+    if (!parsed?.note) {
+      if (parsed?.loggedIn === false)
         throw new AppError('AUTH_REQUIRED', '小红书登录状态已失效，请重新登录。', 'http.auth')
       const refreshed = await this.refreshToken(accountId, workId)
       if (refreshed) {
-        parsed = parseXhsNoteHtml(
-          await this.engine.fetchNoteHtml(accountId, workId, refreshed),
-          workId
+        parsed = await this.fetchParsedNote(
+          accountId,
+          workId,
+          refreshed.token,
+          refreshed.source
         )
-        if (!parsed.note && parsed.loggedIn === false)
+        if (parsed?.note) {
+          usedToken = refreshed.token
+          await this.rememberToken(workId, refreshed.token)
+        }
+        if (!parsed?.note && parsed?.loggedIn === false)
           throw new AppError('AUTH_REQUIRED', '小红书登录状态已失效，请重新登录。', 'http.auth')
       }
-      if (!parsed.note)
+      if (!parsed?.note)
         throw new AppError('WORK_UNAVAILABLE', '暂时无法取得作品详情，可能作品已不可访问。')
     }
-    if (parsed.note.xsecToken && parsed.note.xsecToken !== token)
+    if (parsed.note.xsecToken && parsed.note.xsecToken !== usedToken)
       await this.rememberToken(workId, parsed.note.xsecToken)
     return parsed.note
   }
@@ -236,7 +309,13 @@ export class XiaohongshuAdapter implements PlatformAdapter {
   ): Promise<CommentPage> {
     if (options.commentId) return { items: [], nextCursor: null }
     const token = await this.tokenFor(workId)
-    const captured = await this.engine.captureComments(accountId, workId, token, options.cursor)
+    const captured = await this.engine.captureComments(
+      accountId,
+      workId,
+      token,
+      options.cursor,
+      this.tokenSources.get(workId) ?? 'pc_liked'
+    )
     if (captured.terminal) return { items: [], nextCursor: null }
     return parseXhsCommentPage(captured.json, workId, options.cursor)
   }
