@@ -6,6 +6,7 @@ import { PlayerWindow } from './PlayerWindow'
 import { readLocal } from './localStore'
 import './styles.css'
 import './author.css'
+import './player.css'
 
 const params = new URLSearchParams(window.location.search)
 const isPlayerWindow = params.get('player') === '1'

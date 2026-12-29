@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
+  Bookmark,
   BookmarkX,
   ChevronLeft,
   ChevronRight,
@@ -33,6 +34,7 @@ import type {
   WorkStats
 } from '../../../shared/contracts'
 import {
+  keyLabel,
   playbackRates,
   shortcutActionIds,
   type PlaybackPreferences,
@@ -42,6 +44,7 @@ import { platformLabel } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
 import { patchPlaybackPreferences } from '../uiPrefs'
 import { Dialog } from './Dialog'
+import { GalleryTimeline, VideoTimeline, rangeFill, slideDurationMs } from './PlayerTimeline'
 import {
   fileKindLabel,
   formatBytes,
@@ -183,7 +186,7 @@ function CommentItem(props: {
       {comment.avatarUrl ? (
         <img className="comment-avatar" src={comment.avatarUrl} alt="" loading="lazy" />
       ) : (
-        <div className="comment-avatar" />
+        <div className="comment-avatar"><UserRound size={14} /></div>
       )}
       <div className="comment-main">
         <div className="comment-author">{comment.author}</div>
@@ -197,7 +200,7 @@ function CommentItem(props: {
         ) : null}
         <div className="comment-meta">
           <span>{formatRelativeTime(comment.publishedAt)}</span>
-          {comment.likes > 0 ? <span>赞 {formatNumber(comment.likes)}</span> : null}
+          {comment.likes > 0 ? <span className="comment-likes"><Heart size={12} /> {formatNumber(comment.likes)}</span> : null}
           {comment.replies > 0 ? (
             <button className="link-btn" onClick={props.onToggleReplies}>
               {replies?.open ? '收起回复' : `查看 ${comment.replies} 条回复`}
@@ -211,14 +214,14 @@ function CommentItem(props: {
                 {reply.avatarUrl ? (
                   <img className="comment-avatar" src={reply.avatarUrl} alt="" loading="lazy" />
                 ) : (
-                  <div className="comment-avatar" />
+                  <div className="comment-avatar"><UserRound size={14} /></div>
                 )}
                 <div className="comment-main">
                   <div className="comment-author">{reply.author}</div>
                   <div className="comment-text">{reply.text}</div>
                   <div className="comment-meta">
                     <span>{formatRelativeTime(reply.publishedAt)}</span>
-                    {reply.likes > 0 ? <span>赞 {formatNumber(reply.likes)}</span> : null}
+                    {reply.likes > 0 ? <span className="comment-likes"><Heart size={12} /> {formatNumber(reply.likes)}</span> : null}
                   </div>
                 </div>
               </div>
@@ -347,7 +350,7 @@ function CommentsPanel(props: { accountId: string; workId: string }) {
 
   return (
     <div
-      style={{ flex: 1, overflowY: 'auto', padding: 8 }}
+      className="comments-scroll"
       onScroll={(event) => {
         const el = event.currentTarget
         if (el.scrollTop + el.clientHeight >= el.scrollHeight - 100) loadMore()
@@ -1023,7 +1026,7 @@ export function Player(props: {
       if (slideIndex + 1 < track.images.length) setSlide(slideIndex + 1)
       else if (continuous && cursor + 1 < order.length) goToPosition(cursor + 1)
       else setPlaying(false)
-    }, 4500)
+    }, slideDurationMs)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -1084,6 +1087,11 @@ export function Player(props: {
 
   if (!currentEntry) return null
 
+  const hint = (label: string, action: ShortcutAction) => {
+    const key = playback.shortcuts[action]
+    return key === 'None' ? label : label + ' (' + keyLabel(key) + ')'
+  }
+
   const onVideoMetadata = () => {
     const video = videoRef.current
     if (!video) return
@@ -1143,6 +1151,8 @@ export function Player(props: {
       className={`player ${clean ? 'player-clean' : ''} ${
         controlsVisible ? '' : 'player-hud-hidden'
       }`}
+      data-panel={!clean && !closingPanel && (track || sidePanel === 'playlist') ? sidePanel : undefined}
+      onFocus={wakeControls}
       onPointerMove={wakeControls}
       onPointerDown={wakeControls}
       onWheel={wakeControls}
@@ -1158,6 +1168,9 @@ export function Player(props: {
         }}
         onDoubleClick={() => toggleFullscreen()}
       >
+        {track?.mediaType === 'gallery' && currentImageReady && currentImage && !clean && (
+          <img className="player-ambient" src={currentImage.url} alt="" draggable={false} />
+        )}
         {loading ? (
           <div className="player-msg">
             <Loader2 size={26} className="spin" />
@@ -1278,36 +1291,57 @@ export function Player(props: {
         ) : null}
       </div>
 
+      {track?.mediaType === 'gallery' && track.images.length > 1 && (
+        <div className="gallery-arrows" inert={clean}>
+          <button
+            className="icon-btn"
+            title={hint('上一张', 'seekBack')}
+            disabled={slideIndex === 0}
+            onClick={() => setSlide(slideIndex - 1)}
+          >
+            <ChevronLeft size={24} />
+          </button>
+          <button
+            className="icon-btn"
+            title={hint('下一张', 'seekForward')}
+            disabled={slideIndex >= track.images.length - 1}
+            onClick={() => setSlide(slideIndex + 1)}
+          >
+            <ChevronRight size={24} />
+          </button>
+        </div>
+      )}
+
       {track ? (
-        <div
-          className="player-top"
-          onClick={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
+        <div className="player-top" inert={clean}>
           <div className="player-title-wrap">
-            <div className="player-title">{track.title || '未命名作品'}</div>
+            <div className="player-title ellipsis" title={track.title}>{track.title || '未命名作品'}</div>
             <div className="player-sub">
-              <span className="player-type-tag">{workTypeLabel(track.mediaType, track.isLive)}</span>
-              <span>@{track.author || '未知作者'}</span>
-              {track.mediaType === 'gallery' ? (
-                <span>
-                  第 {slideIndex + 1} / {track.images.length} 张
-                </span>
-              ) : null}
-              <span>{formatDate(track.publishedAt)}</span>
-              {track.stats ? (
-                <span>
-                  <Heart size={12} /> {formatNumber(track.stats.likeCount)} · 评论{' '}
-                  {formatNumber(track.stats.commentCount)} · 收藏{' '}
-                  {formatNumber(track.stats.collectCount)}
-                </span>
-              ) : null}
-              {track.tags.slice(0, 4).map((tag) => (
-                <span key={tag}>#{tag}</span>
-              ))}
+              <span className="player-author ellipsis" title={track.author}>@{track.author || '未知作者'}</span>
+              <span>{platformLabel(track.platform)}</span>
+              <span>{workTypeLabel(track.mediaType, track.isLive)}</span>
+              {!track.accountId && <span>本地文件</span>}
+              {track.publishedAt > 0 && <span className="player-date">{formatDate(track.publishedAt)}</span>}
             </div>
           </div>
           <div className="player-top-actions">
+            {track.stats && (
+              <div className="player-stats">
+                <span title="喜欢"><Heart size={15} />{formatNumber(track.stats.likeCount)}</span>
+                <span title="收藏"><Bookmark size={15} />{formatNumber(track.stats.collectCount)}</span>
+              </div>
+            )}
+            {track.accountId && (
+              <button
+                className="icon-btn comment-toggle"
+                aria-pressed={sidePanel === 'comments'}
+                title={hint('评论', 'comments')}
+                onClick={() => toggleSidePanel('comments')}
+              >
+                <MessageCircle size={18} />
+                {track.stats && <span>{formatNumber(track.stats.commentCount)}</span>}
+              </button>
+            )}
             {currentEntry?.interaction &&
             currentEntry.accountId &&
             (currentEntry.platform === 'douyin' ||
@@ -1340,111 +1374,49 @@ export function Player(props: {
               </button>
             ) : null}
             <button
-              className={`icon-btn ${sidePanel === 'info' ? 'active' : ''}`}
+              className="icon-btn"
+              aria-pressed={sidePanel === 'info'}
               title="作品信息"
               onClick={() => toggleSidePanel('info')}
             >
-              <Info size={16} />
+              <Info size={18} />
             </button>
-            {!track.accountId ? <span className="player-pill">本地文件</span> : null}
           </div>
         </div>
       ) : null}
 
-      {track && !loadError ? (
-        <div
-          className="player-controls"
-          onClick={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
+      {track && !loadError && (
+        <div className="player-controls" inert={clean}>
           {track.mediaType === 'video' ? (
-            <div className="player-progress-row">
-              <span>{formatClock(currentTime)}</span>
-              <input
-                type="range"
-                min={0}
-                max={Number.isFinite(duration) && duration > 0 ? duration : 0}
-                step={0.05}
-                value={Math.min(currentTime, duration || 0)}
-                onChange={(event) => seekVideo(Number(event.target.value))}
-                onPointerUp={(event) => event.currentTarget.blur()}
-                aria-label="播放进度"
-              />
-              <span>{formatClock(duration)}</span>
-            </div>
+            <VideoTimeline duration={duration} currentTime={currentTime} onSeek={seekVideo} />
           ) : (
-            <div className="player-progress-row">
-              <span>
-                {slideIndex + 1} / {track.images.length}
-              </span>
-              <div className="gallery-progress">
-                <span
-                  key={`${track.workId}-${slideIndex}-${playing && currentImageReady ? 'p' : 's'}`}
-                  className={playing && currentImageReady ? 'animating' : ''}
-                  style={{ width: playing && currentImageReady ? undefined : '0%' }}
-                />
-              </div>
-              <div className="slide-dots">
-                {track.images.slice(0, 30).map((_, index) => (
-                  <span key={index} className={`slide-dot ${index === slideIndex ? 'active' : ''}`} />
-                ))}
-              </div>
-            </div>
+            <GalleryTimeline
+              key={track.workId}
+              count={track.images.length}
+              index={slideIndex}
+              advancing={playing && currentImageReady}
+              onSeek={setSlide}
+            />
           )}
           <div className="player-bottom-row">
-            <div className="player-group">
-              <button className="icon-btn" title="上一条" onClick={prevEntry}>
-                <SkipBack size={16} />
-              </button>
+            <div className="player-group player-sound">
               <button
                 className="icon-btn"
-                title="播放 / 暂停 (空格)"
-                onClick={() => setPlaying((value) => !value)}
-              >
-                {playing ? <Pause size={17} /> : <Play size={17} />}
-              </button>
-              <button className="icon-btn" title="下一条" onClick={nextEntry}>
-                <SkipForward size={16} />
-              </button>
-              {track.mediaType === 'gallery' ? (
-                <>
-                  <button
-                    className="icon-btn"
-                    title="上一张"
-                    disabled={slideIndex <= 0}
-                    onClick={() => setSlide(slideIndex - 1)}
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="下一张"
-                    disabled={slideIndex >= track.images.length - 1}
-                    onClick={() => setSlide(slideIndex + 1)}
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </>
-              ) : null}
-              <button className="player-pill" title="倍速" onClick={cycleSpeed}>
-                {speed}x
-              </button>
-            </div>
-            <div className="player-group">
-              <button
-                className="icon-btn"
-                title="静音"
+                title={hint(muted ? '取消静音' : '静音', 'mute')}
+                aria-pressed={muted}
                 onClick={() => setMuted((value) => !value)}
               >
-                {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                {muted || volume === 0 ? <VolumeX size={19} /> : <Volume2 size={19} />}
               </button>
               <input
-                className="player-volume"
+                className="player-range player-volume"
                 type="range"
+                aria-label="音量"
                 min={0}
                 max={1}
                 step={0.05}
                 value={volume}
+                style={rangeFill(volume * 100)}
                 onChange={(event) => {
                   const next = Number(event.target.value)
                   setVolume(next)
@@ -1457,52 +1429,76 @@ export function Player(props: {
                 }}
                 onKeyUp={flushVolumeSave}
                 onBlur={flushVolumeSave}
-                title="音量"
+                title={`音量 ${Math.round(volume * 100)}%`}
               />
+              <span className="player-counter">
+                {track.mediaType === 'video' ? (
+                  <><b>{formatClock(currentTime)}</b> / {formatClock(duration)}</>
+                ) : (
+                  <><b>{currentImage ? slideIndex + 1 : 0}</b> / {track.images.length} 张</>
+                )}
+              </span>
+            </div>
+            <div className="player-group player-transport">
+              <button className="icon-btn" title={hint('上一条', 'previous')} onClick={prevEntry}>
+                <SkipBack size={19} fill="currentColor" />
+              </button>
               <button
-                className={`player-pill ${continuous ? 'on' : ''}`}
-                title="连播"
+                className="icon-btn play-toggle"
+                title={hint(playing ? '暂停' : '播放', 'playPause')}
+                onClick={() => setPlaying((value) => !value)}
+              >
+                {playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
+              </button>
+              <button className="icon-btn" title={hint('下一条', 'next')} onClick={nextEntry}>
+                <SkipForward size={19} fill="currentColor" />
+              </button>
+            </div>
+            <div className="player-group player-options">
+              <button className="player-speed" title="切换倍速" onClick={cycleSpeed}>
+                {speed}×
+              </button>
+              <button
+                className="icon-btn continuous-toggle"
+                aria-pressed={continuous}
+                title={hint(continuous ? '关闭连播' : '开启连播', 'continuous')}
                 onClick={() => setContinuous((value) => !value)}
               >
-                <Repeat size={14} /> 连播
-              </button>
-              <button
-                className={`icon-btn ${sidePanel === 'playlist' ? 'active' : ''}`}
-                title="播放列表"
-                onClick={() => toggleSidePanel('playlist')}
-              >
-                <ListVideo size={16} />
-              </button>
-              {track.accountId ? (
-                <button
-                  className={`icon-btn ${sidePanel === 'comments' ? 'active' : ''}`}
-                  title="评论"
-                  onClick={() => toggleSidePanel('comments')}
-                >
-                  <MessageCircle size={16} />
-                </button>
-              ) : null}
-              <button className="icon-btn" title="清屏" onClick={() => setClean(true)}>
-                <EyeOff size={16} />
+                <Repeat size={18} /> <span>连播</span>
               </button>
               <button
                 className="icon-btn"
-                title="全屏"
-                onClick={() => toggleFullscreen()}
+                aria-pressed={sidePanel === 'playlist'}
+                title={hint('播放列表', 'playlist')}
+                onClick={() => toggleSidePanel('playlist')}
               >
-                {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                <ListVideo size={21} />
+              </button>
+              <button className="icon-btn" title={hint('清屏', 'clean')} onClick={() => setClean(true)}>
+                <EyeOff size={18} />
+              </button>
+              <button
+                className="icon-btn"
+                title={hint(fullscreen ? '退出全屏' : '全屏', 'fullscreen')}
+                onClick={toggleFullscreen}
+              >
+                {fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}
               </button>
             </div>
           </div>
         </div>
-      ) : null}
+      )}
 
-      {clean ? <div className="player-clean-hint">清屏模式 · 按 H 或 Esc 退出</div> : null}
+      {clean && (
+        <div className="player-clean-hint">
+          清屏模式 · 按 {playback.shortcuts.clean === 'None' ? '' : keyLabel(playback.shortcuts.clean) + ' 或 '}Esc 退出
+        </div>
+      )}
 
       {sidePanel === 'playlist' ? (
         <aside className={`player-side${closingPanel === 'playlist' ? ' closing' : ''}`}>
           <div className="player-side-head">
-            <span>播放列表 · {order.length}</span>
+            <span>播放列表 <small>{cursor + 1} / {order.length}</small></span>
             <div className="row-gap">
               <button
                 className={`player-pill ${shuffleOn ? 'on' : ''}`}
@@ -1511,7 +1507,7 @@ export function Player(props: {
               >
                 <Shuffle size={13} /> 随机
               </button>
-              <button className="icon-btn sm" onClick={closeSidePanel}>
+              <button className="icon-btn sm" title="关闭侧栏" onClick={closeSidePanel}>
                 <X size={14} />
               </button>
             </div>
@@ -1526,8 +1522,13 @@ export function Player(props: {
                     key={`${entry.platform}:${entry.workId}:${position}`}
                     ref={position === cursor ? currentItemRef : undefined}
                     className={`playlist-item ${position === cursor ? 'current' : ''}`}
+                    aria-current={position === cursor ? 'true' : undefined}
+                    title={entry.title}
                     onClick={() => goToPosition(position)}
                   >
+                    <span className="playlist-position">
+                      {position === cursor ? <Play size={13} fill="currentColor" /> : position + 1}
+                    </span>
                     {entry.coverUrl ? (
                       <img className="playlist-thumb" src={entry.coverUrl} alt="" loading="lazy" />
                     ) : (
@@ -1537,7 +1538,7 @@ export function Player(props: {
                     )}
                     <span className="t">
                       <span className="ellipsis">{entry.title || '未命名作品'}</span>
-                      <span className="ellipsis" style={{ opacity: 0.6, fontSize: 11.5 }}>
+                      <span className="playlist-author ellipsis">
                         @{entry.author || '未知作者'}
                         {entry.local || entry.detail ? ' · 本地' : ''}
                       </span>
@@ -1555,21 +1556,16 @@ export function Player(props: {
       {sidePanel === 'comments' && track?.accountId ? (
         <aside className={`player-side${closingPanel === 'comments' ? ' closing' : ''}`}>
           <div className="player-side-head">
-            <span>评论</span>
-            <button className="icon-btn sm" onClick={closeSidePanel}>
+            <span>评论 {track.stats && <small>{formatNumber(track.stats.commentCount)}</small>}</span>
+            <button className="icon-btn sm" title="关闭侧栏" onClick={closeSidePanel}>
               <X size={14} />
             </button>
           </div>
-          <div
-            className="player-side-body"
-            style={{ padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-          >
-            <CommentsPanel
-              key={`${track.platform}:${track.workId}`}
-              accountId={track.accountId}
-              workId={track.workId}
-            />
-          </div>
+          <CommentsPanel
+            key={`${track.platform}:${track.workId}`}
+            accountId={track.accountId}
+            workId={track.workId}
+          />
         </aside>
       ) : null}
 
@@ -1577,12 +1573,20 @@ export function Player(props: {
         <aside className={`player-side${closingPanel === 'info' ? ' closing' : ''}`}>
           <div className="player-side-head">
             <span>作品信息</span>
-            <button className="icon-btn sm" onClick={closeSidePanel}>
+            <button className="icon-btn sm" title="关闭侧栏" onClick={closeSidePanel}>
               <X size={14} />
             </button>
           </div>
           <div className="player-side-body player-info">
             <div className="info-title">{track.title || '未命名作品'}</div>
+            {track.stats && (
+              <dl className="info-stats">
+                <div><dt>喜欢</dt><dd>{formatNumber(track.stats.likeCount)}</dd></div>
+                <div><dt>评论</dt><dd>{formatNumber(track.stats.commentCount)}</dd></div>
+                <div><dt>收藏</dt><dd>{formatNumber(track.stats.collectCount)}</dd></div>
+                <div><dt>分享</dt><dd>{formatNumber(track.stats.shareCount)}</dd></div>
+              </dl>
+            )}
             <div className="info-block">
               <div className="info-row">
                 <span>作者</span>
@@ -1609,15 +1613,6 @@ export function Player(props: {
                 <div className="info-row">
                   <span>时长</span>
                   <b>{formatDuration(track.durationMs)}</b>
-                </div>
-              ) : null}
-              {track.stats ? (
-                <div className="info-row">
-                  <span>互动数据</span>
-                  <b>
-                    赞 {formatNumber(track.stats.likeCount)} · 评 {formatNumber(track.stats.commentCount)} ·
-                    藏 {formatNumber(track.stats.collectCount)} · 转 {formatNumber(track.stats.shareCount)}
-                  </b>
                 </div>
               ) : null}
               {track.tags.length ? (
@@ -1652,7 +1647,8 @@ export function Player(props: {
                     <span>下载状态</span>
                     <b>
                       {itemStatusLabel(localDetail.item.status)} · {localDetail.item.completedFiles}/
-                      {localDetail.item.totalFiles} 文件 · {formatBytes(localDetail.item.downloadedBytes)}
+                      {localDetail.item.totalFiles} 文件 ·{' '}
+                      <span className="nowrap">{formatBytes(localDetail.item.downloadedBytes)}</span>
                     </b>
                   </div>
                   {localDetail.item.completedAt ? (
@@ -1695,11 +1691,7 @@ export function Player(props: {
                   )}
                 </div>
               </>
-            ) : (
-              <div className="info-note">
-                在线播放，尚未下载到本地。下载完成后会在这里显示画质、分辨率和本地文件信息。
-              </div>
-            )}
+            ) : null}
 
             <div className="info-actions">
               <button
