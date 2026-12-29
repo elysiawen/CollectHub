@@ -28,6 +28,14 @@ const count = (value: unknown): number => {
   const parsed = finite(value, 0)
   return parsed > 0 ? Math.round(parsed) : 0
 }
+/** XHS returns aggregation strings like "10+"; convert them to a plain number. */
+const xhsCount = (value: unknown): number => {
+  if (typeof value === 'string' && /^[1-9]\d*\+$/.test(value)) {
+    const parsed = Number.parseInt(value, 10)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return count(value)
+}
 const boolOrNull = (value: unknown): boolean | null => {
   if (value === true || value === 1 || value === '1') return true
   if (value === false || value === 0 || value === '0') return false
@@ -812,6 +820,56 @@ function commentAttachments(row: Obj): CommentMediaSource[][] {
   return groups
 }
 
+function parseXhsCommentItem(rowRaw: unknown, workId: string): WorkComment | null {
+  const row = object(rowRaw)
+  const cid = text(row.id ?? row.comment_id ?? row.cid)
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(cid)) return null
+  if (row.note_id != null && String(row.note_id) !== workId)
+    throw new AppError('INVALID_RESPONSE', '评论与当前作品不一致，请重试。', 'payload.target_mismatch')
+  const user = object(row.user_info ?? row.userInfo ?? row.user)
+  const created = finite(row.create_time ?? row.createTime, 0)
+  const publishedAt = created > 0 ? parseTimeSeconds(created) : null
+  return {
+    id: cid,
+    text: text(row.content ?? row.text).slice(0, 4000),
+    author: text(user.nickname ?? user.nick_name ?? user.nickName).slice(0, 100) || '小红书用户',
+    avatarUrl: normalizeXhsUrl(user.image ?? user.avatar ?? user.images),
+    attachments: commentAttachments(row),
+    publishedAt,
+    likes: xhsCount(row.like_count ?? row.likedCount),
+    replies: xhsCount(
+      row.sub_comment_count ??
+        row.subCommentCount ??
+        (Array.isArray(row.sub_comments) ? row.sub_comments.length : 0)
+    )
+  }
+}
+
+/** Extracts the first page of embedded replies each top-level comment carries. */
+export function parseXhsCommentReplies(
+  json: unknown,
+  workId: string
+): Map<string, WorkComment[]> {
+  const data = assertXhsApi(json)
+  const rows = Array.isArray(data.comments) ? data.comments : []
+  const replies = new Map<string, WorkComment[]>()
+  for (const rowRaw of rows) {
+    const row = object(rowRaw)
+    const cid = text(row.id ?? row.comment_id ?? row.cid)
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(cid)) continue
+    const subs = firstArray(row.sub_comments, row.subComments)
+    if (!subs.length) continue
+    const items: WorkComment[] = []
+    for (const subRaw of subs) {
+      const item = parseXhsCommentItem(subRaw, workId)
+      if (!item) continue
+      items.push({ ...item, replies: 0 })
+    }
+    if (items.length) replies.set(cid, items)
+  }
+  return replies
+}
+
 export function parseXhsCommentPage(
   json: unknown,
   workId: string,
@@ -825,24 +883,9 @@ export function parseXhsCommentPage(
   const anchor = requestedCursor === '0' ? '' : requestedCursor
   const items = new Map<string, WorkComment>()
   for (const rowRaw of rows) {
-    const row = object(rowRaw)
-    const cid = text(row.id ?? row.comment_id ?? row.cid)
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(cid)) continue
-    if (row.note_id != null && String(row.note_id) !== workId)
-      throw new AppError('INVALID_RESPONSE', '评论与当前作品不一致，请重试。', 'payload.target_mismatch')
-    const user = object(row.user_info ?? row.userInfo ?? row.user)
-    const created = finite(row.create_time ?? row.createTime, 0)
-    const publishedAt = created > 0 ? parseTimeSeconds(created) : null
-    items.set(cid, {
-      id: cid,
-      text: text(row.content ?? row.text).slice(0, 4000),
-      author: text(user.nickname ?? user.nick_name ?? user.nickName).slice(0, 100) || '小红书用户',
-      avatarUrl: normalizeXhsUrl(user.image ?? user.avatar ?? user.images),
-      attachments: commentAttachments(row),
-      publishedAt,
-      likes: count(row.like_count ?? row.likedCount),
-      replies: count(row.sub_comment_count ?? row.subCommentCount ?? (Array.isArray(row.sub_comments) ? row.sub_comments.length : 0))
-    })
+    const item = parseXhsCommentItem(rowRaw, workId)
+    if (!item) continue
+    items.set(item.id, item)
   }
   if (rows.length && !items.size)
     throw new AppError('INVALID_RESPONSE', '小红书未返回有效的评论列表，请稍后重试。', 'payload.schema')

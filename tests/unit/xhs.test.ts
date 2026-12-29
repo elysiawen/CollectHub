@@ -8,6 +8,7 @@ import {
   findXhsSearchToken,
   normalizeXhsUrl,
   parseXhsCommentPage,
+  parseXhsCommentReplies,
   parseXhsIdentity,
   parseXhsListPage,
   parseXhsNoteHtml,
@@ -456,6 +457,51 @@ describe('xhs parse', () => {
       likes: 7,
       replies: 2
     })
+  })
+
+  it('extracts embedded replies from comment pages', () => {
+    const replies = parseXhsCommentReplies(
+      {
+        success: true,
+        code: 0,
+        data: {
+          cursor: 'next-cursor',
+          has_more: true,
+          comments: [
+            {
+              id: 'comment-1',
+              content: '一级评论',
+              like_count: '10+',
+              sub_comment_count: '5',
+              sub_comments: [
+                {
+                  id: 'reply-1',
+                  content: '回复内容',
+                  like_count: '10+',
+                  user_info: {
+                    nickname: '回复者',
+                    image: 'http://sns-avatar-qc.xhscdn.com/u.jpg'
+                  }
+                }
+              ]
+            },
+            { id: 'comment-2', content: '无回复', sub_comments: [] }
+          ]
+        }
+      },
+      noteFixture.noteId
+    )
+    const items = replies.get('comment-1')
+    expect(items).toHaveLength(1)
+    expect(items?.[0]).toMatchObject({
+      id: 'reply-1',
+      text: '回复内容',
+      author: '回复者',
+      avatarUrl: 'https://sns-avatar-qc.xhscdn.com/u.jpg',
+      likes: 10,
+      replies: 0
+    })
+    expect(replies.has('comment-2')).toBe(false)
   })
 
   it('validates write responses and maps auth errors', () => {

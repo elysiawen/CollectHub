@@ -2149,6 +2149,30 @@ textarea.input {
   flex-direction: column;
   z-index: 5;
   backdrop-filter: blur(10px);
+  animation: player-side-in 0.22s ease;
+}
+.player-side.closing {
+  animation: player-side-out 0.2s ease forwards;
+}
+@keyframes player-side-in {
+  from {
+    transform: translateX(30px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes player-side-out {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(30px);
+    opacity: 0;
+  }
 }
 .player-side-head {
   display: flex;

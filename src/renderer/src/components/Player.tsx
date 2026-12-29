@@ -425,6 +425,7 @@ export function Player(props: {
   const [fullscreen, setFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [sidePanel, setSidePanel] = useState<'playlist' | 'comments' | 'info' | null>(null)
+  const [closingPanel, setClosingPanel] = useState<'playlist' | 'comments' | 'info' | null>(null)
   const [continuous, setContinuous] = useState(playback.continuous)
   const [slideIndex, setSlideIndex] = useState(0)
   const [shuffleOn, setShuffleOn] = useState(false)
@@ -456,6 +457,48 @@ export function Player(props: {
   const pendingVolumeRef = useRef<number | null>(null)
   const currentItemRef = useRef<HTMLButtonElement | null>(null)
   const sideBodyRef = useRef<HTMLDivElement | null>(null)
+  const closePanelTimerRef = useRef<number | null>(null)
+
+  const toggleSidePanel = (panel: 'playlist' | 'comments' | 'info') => {
+    if (sidePanel === panel) {
+      if (closingPanel) return
+      setClosingPanel(panel)
+      closePanelTimerRef.current = window.setTimeout(() => {
+        closePanelTimerRef.current = null
+        setClosingPanel(null)
+        setSidePanel(null)
+      }, 210)
+      return
+    }
+    if (closePanelTimerRef.current !== null) window.clearTimeout(closePanelTimerRef.current)
+    closePanelTimerRef.current = null
+    setClosingPanel(null)
+    setSidePanel(panel)
+  }
+
+  const closeSidePanel = () => {
+    if (!sidePanel || closingPanel) return
+    setClosingPanel(sidePanel)
+    closePanelTimerRef.current = window.setTimeout(() => {
+      closePanelTimerRef.current = null
+      setClosingPanel(null)
+      setSidePanel(null)
+    }, 210)
+  }
+
+  useEffect(() => {
+    if (!sidePanel) {
+      if (closePanelTimerRef.current !== null) window.clearTimeout(closePanelTimerRef.current)
+      closePanelTimerRef.current = null
+      setClosingPanel(null)
+    }
+  }, [sidePanel])
+
+  useEffect(() => {
+    return () => {
+      if (closePanelTimerRef.current !== null) window.clearTimeout(closePanelTimerRef.current)
+    }
+  }, [])
 
   const currentEntry = entries[order[cursor] ?? -1] ?? null
 
@@ -759,10 +802,10 @@ export function Player(props: {
         setClean((value) => !value)
         break
       case 'playlist':
-        setSidePanel((panel) => (panel === 'playlist' ? null : 'playlist'))
+        toggleSidePanel('playlist')
         break
       case 'comments':
-        if (track?.accountId) setSidePanel((panel) => (panel === 'comments' ? null : 'comments'))
+        if (track?.accountId) toggleSidePanel('comments')
         break
       case 'continuous':
         setContinuous((value) => !value)
@@ -1299,25 +1342,11 @@ export function Player(props: {
             <button
               className={`icon-btn ${sidePanel === 'info' ? 'active' : ''}`}
               title="作品信息"
-              onClick={() => setSidePanel((panel) => (panel === 'info' ? null : 'info'))}
+              onClick={() => toggleSidePanel('info')}
             >
               <Info size={16} />
             </button>
-            {track.accountId ? (
-              <button
-                className="icon-btn"
-                title="复制作品链接"
-                onClick={() => {
-                  void call('copyWorkLink', { platform: track.platform, workId: track.workId })
-                    .then(() => notify('作品链接已复制。', 'success'))
-                    .catch((error) => notify(errorMessage(error), 'error'))
-                }}
-              >
-                <Copy size={16} />
-              </button>
-            ) : (
-              <span className="player-pill">本地文件</span>
-            )}
+            {!track.accountId ? <span className="player-pill">本地文件</span> : null}
           </div>
         </div>
       ) : null}
@@ -1440,9 +1469,7 @@ export function Player(props: {
               <button
                 className={`icon-btn ${sidePanel === 'playlist' ? 'active' : ''}`}
                 title="播放列表"
-                onClick={() =>
-                  setSidePanel((panel) => (panel === 'playlist' ? null : 'playlist'))
-                }
+                onClick={() => toggleSidePanel('playlist')}
               >
                 <ListVideo size={16} />
               </button>
@@ -1450,9 +1477,7 @@ export function Player(props: {
                 <button
                   className={`icon-btn ${sidePanel === 'comments' ? 'active' : ''}`}
                   title="评论"
-                  onClick={() =>
-                    setSidePanel((panel) => (panel === 'comments' ? null : 'comments'))
-                  }
+                  onClick={() => toggleSidePanel('comments')}
                 >
                   <MessageCircle size={16} />
                 </button>
@@ -1475,7 +1500,7 @@ export function Player(props: {
       {clean ? <div className="player-clean-hint">清屏模式 · 按 H 或 Esc 退出</div> : null}
 
       {sidePanel === 'playlist' ? (
-        <aside className="player-side">
+        <aside className={`player-side${closingPanel === 'playlist' ? ' closing' : ''}`}>
           <div className="player-side-head">
             <span>播放列表 · {order.length}</span>
             <div className="row-gap">
@@ -1486,7 +1511,7 @@ export function Player(props: {
               >
                 <Shuffle size={13} /> 随机
               </button>
-              <button className="icon-btn sm" onClick={() => setSidePanel(null)}>
+              <button className="icon-btn sm" onClick={closeSidePanel}>
                 <X size={14} />
               </button>
             </div>
@@ -1528,10 +1553,10 @@ export function Player(props: {
       ) : null}
 
       {sidePanel === 'comments' && track?.accountId ? (
-        <aside className="player-side">
+        <aside className={`player-side${closingPanel === 'comments' ? ' closing' : ''}`}>
           <div className="player-side-head">
             <span>评论</span>
-            <button className="icon-btn sm" onClick={() => setSidePanel(null)}>
+            <button className="icon-btn sm" onClick={closeSidePanel}>
               <X size={14} />
             </button>
           </div>
@@ -1549,10 +1574,10 @@ export function Player(props: {
       ) : null}
 
       {sidePanel === 'info' && track ? (
-        <aside className="player-side">
+        <aside className={`player-side${closingPanel === 'info' ? ' closing' : ''}`}>
           <div className="player-side-head">
             <span>作品信息</span>
-            <button className="icon-btn sm" onClick={() => setSidePanel(null)}>
+            <button className="icon-btn sm" onClick={closeSidePanel}>
               <X size={14} />
             </button>
           </div>
