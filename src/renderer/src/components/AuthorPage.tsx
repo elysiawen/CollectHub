@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  BadgeCheck,
-  Copy,
+  AlertCircle,
   Download,
   FolderOpen,
-  Info,
-  MapPin,
+  Images,
+  ListChecks,
+  Loader2,
   Play,
   RotateCcw,
-  Trash2,
-  UserRound
+  Search,
+  Trash2
 } from 'lucide-react'
 import {
-  platformLabel,
   type AuthorProfile,
   type AuthorTarget,
   type DownloadItemInfo,
@@ -22,33 +21,19 @@ import {
   type Work
 } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
-import { formatNumber, itemStatusLabel } from '../format'
 import { ContextMenu } from './ContextMenu'
 import { Dialog } from './Dialog'
 import { defaultFilters, filtersToQuery, type Filters } from './FilterBar'
-import {
-  EmptyState,
-  LibraryResults,
-  ListToolbar,
-  type Notify,
-  type SortOption
-} from './LibraryUI'
-import { MediaCard } from './MediaCard'
+import { EmptyState, LibraryResults, type Notify } from './LibraryUI'
+import { AuthorHeader } from './AuthorHeader'
+import { AuthorTools } from './AuthorTools'
+import { AuthorWork } from './AuthorWork'
 import type { QueueEntry } from './Player'
 import { readAuthorProfileOnline } from '../uiPrefs'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 48
 const MAX_QUEUE = 2000
-
-const ONLINE_SORT_OPTIONS: SortOption[] = [
-  { value: 'published', label: '按发布时间' },
-  { value: 'collected', label: '按采集先后' }
-]
-const LOCAL_SORT_OPTIONS: SortOption[] = [
-  { value: 'downloaded', label: '按下载时间' },
-  { value: 'published', label: '按发布时间' }
-]
 
 type Tab = 'online' | 'local'
 
@@ -84,7 +69,6 @@ export function AuthorPage(props: {
   onPlay: (entries: QueueEntry[], startIndex: number) => void
 }) {
   const { target, snapshot, notify, onPlay } = props
-  const accountId = target.accountId
   const authorKey = target.authorId || target.author
   const viewPrefix = `author:${target.platform}:${authorKey}`
   const [tab, setTab] = useState<Tab>(target.tab)
@@ -102,7 +86,7 @@ export function AuthorPage(props: {
   const [local, setLocal] = useState<DownloadPage | null>(null)
   const [identity, setIdentity] = useState('')
   const [loading, setLoading] = useState(true)
-  const [counts, setCounts] = useState<{ online?: number; local?: number }>({})
+  const [retry, setRetry] = useState(0)
   const [selection, setSelection] = useState<Set<string>>(new Set())
   const [multiSelect, setMultiSelect] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -115,19 +99,14 @@ export function AuthorPage(props: {
   const [deleteTargets, setDeleteTargets] = useState<DownloadItemInfo[] | null>(null)
   const [profile, setProfile] = useState<AuthorProfile | null>(null)
   const [profileLoaded, setProfileLoaded] = useState(false)
-  const [avatarBroken, setAvatarBroken] = useState(false)
-  const [bannerBroken, setBannerBroken] = useState(false)
-  const pageRef = useRef<HTMLDivElement>(null)
+  const pageRef = useRef<HTMLElement>(null)
   const [onlineEnabled] = useState(readAuthorProfileOnline)
   const authorName = profile?.nickname || target.author
-  const displayName = authorName || '未知作者'
 
   useEffect(() => {
     let alive = true
     setProfile(null)
     setProfileLoaded(false)
-    setAvatarBroken(false)
-    setBannerBroken(false)
     call('authorProfile', {
       platform: target.platform,
       authorId: target.authorId,
@@ -153,7 +132,8 @@ export function AuthorPage(props: {
     target.author,
     target.authorSecUid,
     target.workId,
-    target.accountId
+    target.accountId,
+    onlineEnabled
   ])
 
   const filterKey = useMemo(() => JSON.stringify(filtersToQuery(filters)), [filters])
@@ -168,10 +148,6 @@ export function AuthorPage(props: {
       ? ''
       : onlineAccount
   const identityKey = `${tab}|${scopedAccount}|${filterKey}|${offset}`
-  const accountName = snapshot?.accounts.find((account) => account.id === accountId)?.name ?? null
-  const scopeAccountName = scopedAccount
-    ? (platformAccounts.find((account) => account.id === scopedAccount)?.name ?? null)
-    : null
   const fallbackAccountId =
     target.accountId &&
     (!snapshot || platformAccounts.some((account) => account.id === target.accountId))
@@ -193,7 +169,6 @@ export function AuthorPage(props: {
     setOffset(0)
     setSelection(new Set())
     setMultiSelect(false)
-    setCounts((previous) => ({ ...previous, online: undefined }))
   }, [snapshot, platformAccounts, onlineAccount, tab, viewPrefix])
 
   useEffect(() => {
@@ -232,7 +207,6 @@ export function AuthorPage(props: {
         if (tab === 'online') setOnline(page as LibraryPage)
         else setLocal(page as DownloadPage)
         setIdentity(requested)
-        setCounts((previous) => ({ ...previous, [tab]: page.total }))
       })
       .catch((error) => {
         if (cancelled) return
@@ -248,7 +222,7 @@ export function AuthorPage(props: {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, scopedAccount, filterKey, offset, revision, target.platform, target.authorId, target.author])
+  }, [tab, scopedAccount, filterKey, offset, revision, retry, target.platform, target.authorId, target.author])
 
   const visible = identity === identityKey
   const onlineData = tab === 'online' && visible ? online : null
@@ -295,7 +269,6 @@ export function AuthorPage(props: {
     setSelection(new Set())
     setMultiSelect(false)
     setMenu(null)
-    setCounts((previous) => ({ ...previous, online: undefined }))
     writeViewState(viewKey, { offset: 0, scrollTop: 0 })
   }
 
@@ -530,334 +503,157 @@ export function AuthorPage(props: {
       .catch((error) => notify(errorMessage(error), 'error'))
   }
 
-  const tabs = (
-    <div className="author-tabs">
-      <div className="author-tab-list" role="tablist">
+  const filtered = !!filters.search.trim() || filters.mediaType !== 'all' ||
+    filters.year !== null || filters.month !== null
+  const selectedCount = tab === 'online' ? selectedWorks.length : selectedItems.length
+  const exitSelection = () => {
+    setMultiSelect(false)
+    setSelection(new Set())
+  }
+  const actions = multiSelect ? (
+    <>
+      <span className="author-selected">已选 {selectedCount} / {pageKeys.length}</span>
+      <button className="author-tool" disabled={!pageKeys.length} onClick={toggleSelectPage}>
+        {allSelected ? '取消全选' : '全选本页'}
+      </button>
+      {tab === 'online' ? (
         <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'online'}
-          className={`author-tab ${tab === 'online' ? 'active' : ''}`}
-          onClick={() => changeTab('online')}
+          className="author-tool primary"
+          disabled={!actionAccountId || !selectedCount || !!busy}
+          onClick={() => downloadWorks(selectedWorks)}
         >
-          已采集作品
-          {counts.online != null ? <span className="author-tab-count">{counts.online}</span> : null}
+          <Download size={15} /> 下载所选
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'local'}
-          className={`author-tab ${tab === 'local' ? 'active' : ''}`}
-          onClick={() => changeTab('local')}
-        >
-          本地作品
-          {counts.local != null ? <span className="author-tab-count">{counts.local}</span> : null}
-        </button>
-      </div>
-      {tab === 'online' && platformAccounts.length > 0 ? (
-        <label className="author-scope" title="选择要查看的采集账号">
-          <span>采集账号</span>
-          <select
-            className="select author-scope-select"
-            value={scopedAccount}
-            onChange={(event) => changeOnlineAccount(event.target.value)}
+      ) : (
+        <>
+          <button
+            className="author-tool"
+            disabled={!selectedCount || !!busy}
+            onClick={() => redownload(selectedItems)}
           >
-            <option value="">全部账号</option>
-            {platformAccounts.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
-    </div>
+            <RotateCcw size={15} /> 重新下载
+          </button>
+          <button
+            className="author-tool danger"
+            disabled={!selectedCount || !!busy}
+            onClick={() => setDeleteTargets(selectedItems)}
+          >
+            <Trash2 size={15} /> 删除所选
+          </button>
+        </>
+      )}
+      <button className="author-tool" onClick={exitSelection}>完成</button>
+    </>
+  ) : (
+    <>
+      <button className="author-tool" disabled={!pageKeys.length} onClick={() => setMultiSelect(true)}>
+        <ListChecks size={16} /> 多选
+      </button>
+      {tab === 'online' && (
+        <button
+          className="author-tool primary"
+          title={actionAccountId ? `下载当前列表中的 ${total} 个作品` : '请先添加平台账号'}
+          disabled={!actionAccountId || !total || !!busy}
+          onClick={downloadAll}
+        >
+          {busy === 'download-all' ? <Loader2 className="spin" size={15} /> : <Download size={15} />}
+          {filtered ? '下载筛选结果' : '全部下载'}
+        </button>
+      )}
+    </>
   )
 
-  const toolbar = (
-    <ListToolbar
-      filters={filters}
-      onChange={changeFilters}
-      years={tab === 'online' ? (onlineData?.years ?? []) : (localData?.years ?? [])}
-      sortOptions={tab === 'online' ? ONLINE_SORT_OPTIONS : LOCAL_SORT_OPTIONS}
-      total={total}
-      multiSelect={multiSelect}
-      pageCount={pageKeys.length}
-      allSelected={allSelected}
-      selectedCount={selection.size}
-      onToggleSelectPage={toggleSelectPage}
-      onEnterSelect={() => {
-        setSelection(new Set())
-        setMultiSelect(true)
-      }}
-      onExitSelect={() => {
-        setMultiSelect(false)
-        setSelection(new Set())
-      }}
-      idleActions={
-        tab === 'online' ? (
-          <button
-            className="btn btn-sm btn-primary"
-            disabled={!actionAccountId || !total || busy === 'download-all'}
-            onClick={() => void downloadAll()}
-          >
-            <Download size={14} /> 下载当前列表{total ? ` (${total})` : ''}
-          </button>
-        ) : null
-      }
-      selectedActions={
-        tab === 'online' ? (
-          <button
-            className="btn btn-sm btn-primary"
-            disabled={!actionAccountId || busy === 'download'}
-            onClick={() => void downloadWorks(selectedWorks)}
-          >
-            <Download size={14} /> 下载所选 ({selectedWorks.length})
-          </button>
-        ) : (
-          <>
-            <button
-              className="btn btn-sm"
-              disabled={busy === 'redownload'}
-              onClick={() => void redownload(selectedItems)}
-            >
-              <RotateCcw size={14} /> 重新下载所选 ({selectedItems.length})
-            </button>
-            <button
-              className="btn btn-sm btn-danger"
-              disabled={busy === 'delete'}
-              onClick={() => setDeleteTargets(selectedItems)}
-            >
-              <Trash2 size={14} /> 删除所选 ({selectedItems.length})
-            </button>
-          </>
-        )
-      }
-    />
-  )
-
-  const empty =
-    tab === 'online' ? (
-      <EmptyState
-        icon={<UserRound size={30} />}
-        title="还没有采集到该作者的作品"
-        description={
-          scopedAccount
-            ? `账号「${scopeAccountName ?? accountName ?? '当前账号'}」的喜欢或收藏列表里还没有该作者的作品，可以先在喜欢 / 收藏页采集，或切换到其他账号 / 全部账号查看。`
-            : '所有已添加账号的喜欢或收藏列表里都还没有该作者的作品，可以先在喜欢 / 收藏页采集。'
-        }
-      />
-    ) : (
-      <EmptyState
-        icon={<Download size={30} />}
-        title="还没有下载该作者的作品"
-        description="在已采集作品中下载后，会出现在这里。"
-      />
+  let empty
+  if (visible && !items && !loading) {
+    empty = (
+      <EmptyState icon={<AlertCircle size={28} />} title="作品加载失败">
+        <button className="author-tool" onClick={() => setRetry((n) => n + 1)}>重新加载</button>
+      </EmptyState>
     )
-
-  const avatarUrl = avatarBroken ? null : (profile?.avatarUrl ?? null)
-  const bannerUrl = bannerBroken ? null : (profile?.bannerUrl ?? null)
-  const initial = displayName.trim().slice(0, 1).toUpperCase() || '?'
-  const stats: { label: string; value: string }[] = [
-    { label: '作品', value: profile?.workCount != null ? formatNumber(profile.workCount) : '—' },
-    { label: '粉丝', value: profile?.followerCount != null ? formatNumber(profile.followerCount) : '—' },
-    { label: '关注', value: profile?.followingCount != null ? formatNumber(profile.followingCount) : '—' },
-    { label: '获赞', value: profile?.likeCount != null ? formatNumber(profile.likeCount) : '—' }
-  ]
-  const hasRemoteProfile =
-    !!profile &&
-    (!!profile.avatarUrl ||
-      !!profile.bannerUrl ||
-      !!profile.signature ||
-      !!profile.location ||
-      profile.workCount != null ||
-      profile.followerCount != null ||
-      profile.followingCount != null ||
-      profile.likeCount != null)
-  const compactHero = !onlineEnabled || (profileLoaded && !hasRemoteProfile)
-  const localStats: { label: string; value: string }[] = []
-  if (counts.online != null)
-    localStats.push({ label: '已采集作品', value: formatNumber(counts.online) })
-  if (counts.local != null) localStats.push({ label: '本地作品', value: formatNumber(counts.local) })
+  } else if (filtered) {
+    empty = (
+      <EmptyState icon={<Search size={28} />} title="没有符合条件的作品">
+        <button className="author-tool" onClick={() => changeFilters(defaultFilters)}>清除筛选</button>
+      </EmptyState>
+    )
+  } else if (tab === 'local') {
+    empty = (
+      <EmptyState icon={<FolderOpen size={30} />} title="还没有下载这位作者的作品">
+        <button className="author-tool" onClick={() => changeTab('online')}>查看已采集作品</button>
+      </EmptyState>
+    )
+  } else {
+    empty = (
+      <EmptyState icon={<Images size={30} />} title="还没有采集到这位作者的作品">
+        {scopedAccount ? (
+          <button className="author-tool" onClick={() => changeOnlineAccount('')}>查看全部账号</button>
+        ) : (
+          <span>在喜欢或收藏页采集后，作品会显示在这里。</span>
+        )}
+      </EmptyState>
+    )
+  }
 
   return (
-    <div
-      className="page author-page"
+    <main
+      className="author-page"
       ref={pageRef}
       onScroll={(event) => writeViewState(viewKey, { scrollTop: event.currentTarget.scrollTop })}
     >
-      <section
-        className={`author-hero ${compactHero ? 'is-compact' : ''}`}
-        data-platform={target.platform}
+      <AuthorHeader
+        target={target}
+        profile={profile}
+        loading={onlineEnabled && !profileLoaded}
+        online={onlineEnabled}
+        onCopy={copyAuthorLink}
+      />
+      <AuthorTools
+        tab={tab}
+        onTab={changeTab}
+        total={items ? total : undefined}
+        accounts={platformAccounts}
+        accountId={scopedAccount}
+        onAccount={changeOnlineAccount}
+        filters={filters}
+        onChange={changeFilters}
+        years={onlineData?.years ?? localData?.years ?? []}
+        selecting={multiSelect}
       >
-        <div className="author-banner">
-          {bannerUrl ? (
-            <img
-              className="author-banner-img"
-              src={bannerUrl}
-              alt=""
-              onError={() => setBannerBroken(true)}
-            />
-          ) : null}
-          <div className="author-banner-shade" />
-        </div>
-        <div className="author-hero-body">
-          <div className="author-avatar">
-            {avatarUrl ? (
-              <img src={avatarUrl} alt="" onError={() => setAvatarBroken(true)} />
-            ) : (
-              <span className="author-avatar-fallback">{initial}</span>
-            )}
-          </div>
-          <div className="author-main">
-            <div className="author-name-row">
-              <h1 className="author-name">{displayName}</h1>
-              <span className="author-platform-chip">{platformLabel(target.platform)}</span>
-              {profile?.verified ? (
-                <span className="author-verified" title="平台认证作者">
-                  <BadgeCheck size={14} /> 已认证
-                </span>
-              ) : null}
-              {compactHero ? (
-                <span
-                  className="author-local-chip"
-                  title={
-                    onlineEnabled
-                      ? '未获取到平台作者资料，当前仅显示本地数据。'
-                      : '设置中已关闭「联网获取作者资料」，当前仅显示本地数据。'
-                  }
-                >
-                  <Info size={12} /> 本地数据
-                </span>
-              ) : null}
-            </div>
-            <div className="author-subline">
-              {authorName ? <span>@{authorName}</span> : null}
-              {target.authorId ? <span>ID {target.authorId}</span> : null}
-              {profile?.location ? (
-                <span className="author-location">
-                  <MapPin size={12} /> {profile.location}
-                </span>
-              ) : null}
-            </div>
-            {profile?.signature ? <p className="author-bio">{profile.signature}</p> : null}
-          </div>
-          <div className="author-hero-actions">
-            {target.authorSecUid ? (
-              <button className="btn btn-sm author-copy-btn" onClick={copyAuthorLink}>
-                <Copy size={13} /> 复制作者主页
-              </button>
-            ) : null}
-          </div>
-        </div>
-        <div className="author-stats-bar">
-          {compactHero ? (
-            <>
-              {localStats.map((stat) => (
-                <div className="author-stat" key={stat.label}>
-                  <b>{stat.value}</b>
-                  <span>{stat.label}</span>
-                </div>
-              ))}
-              <span className="author-local-note">
-                <Info size={13} />
-                {onlineEnabled
-                  ? '未获取到平台资料，当前仅使用本地数据'
-                  : '已关闭联网获取作者资料，当前仅使用本地数据'}
-              </span>
-            </>
-          ) : (
-            stats.map((stat) => (
-              <div className="author-stat" key={stat.label}>
-                <b>{stat.value}</b>
-                <span>{stat.label}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
-      {tabs}
-      {toolbar}
-
-      <LibraryResults
-        loading={displayLoading}
-        items={items}
-        total={total}
-        offset={offset}
-        limit={PAGE_SIZE}
-        loadingLabel={tab === 'online' ? '正在加载已采集作品…' : '正在加载本地作品…'}
-        getKey={(entry) => ('workId' in entry ? keyOfItem(entry) : keyOfWork(entry))}
-        renderItem={(entry) => {
-          const key = 'workId' in entry ? keyOfItem(entry) : keyOfWork(entry)
-          if ('workId' in entry) {
-            const item = entry
-            const pct =
-              item.totalBytes > 0
-                ? Math.max(0, Math.min(100, (item.downloadedBytes / item.totalBytes) * 100))
-                : 0
+        {actions}
+      </AuthorTools>
+      <section className="author-gallery" aria-label="作者作品" aria-busy={displayLoading}>
+        <LibraryResults
+          loading={displayLoading}
+          items={items}
+          total={total}
+          offset={offset}
+          limit={PAGE_SIZE}
+          loadingLabel={tab === 'online' ? '正在加载已采集作品…' : '正在加载本地作品…'}
+          getKey={(entry) => ('workId' in entry ? keyOfItem(entry) : keyOfWork(entry))}
+          renderItem={(entry) => {
+            const key = 'workId' in entry ? keyOfItem(entry) : keyOfWork(entry)
             return (
-              <MediaCard
-                coverUrl={item.coverUrl}
-                mediaType={item.mediaType}
-                isLive={item.isLive}
-                title={item.title}
-                author={authorName || item.author}
-                publishedAt={item.publishedAt}
-                durationMs={item.durationMs}
+              <AuthorWork
+                entry={entry}
                 selected={selection.has(key)}
                 selecting={multiSelect}
-                onToggle={() => toggle(key)}
-                onOpen={() => void openLocal(item)}
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  setMenu({ x: event.clientX, y: event.clientY, item })
+                onClick={() => {
+                  if (multiSelect) toggle(key)
+                  else if ('workId' in entry) void openLocal(entry)
+                  else void openOnline(entry)
                 }}
-                overlay={
-                  item.status !== 'completed' ? (
-                    <span className={`status-pill status-${item.status}`}>
-                      {itemStatusLabel(item.status)}
-                    </span>
-                  ) : null
-                }
-              >
-                {item.status !== 'completed' && item.totalFiles > 0 ? (
-                  <div className="progress">
-                    <span style={{ width: `${pct}%` }} />
-                  </div>
-                ) : null}
-              </MediaCard>
+                onMenu={(x, y) => setMenu('workId' in entry ? { x, y, item: entry } : { x, y, work: entry })}
+              />
             )
-          }
-          const work = entry
-          return (
-            <MediaCard
-              coverUrl={work.coverUrl}
-              mediaType={work.mediaType}
-              isLive={work.isLive}
-              title={work.title}
-              author={authorName || work.author}
-              publishedAt={work.publishedAt}
-              durationMs={work.durationMs}
-              selected={selection.has(key)}
-              selecting={multiSelect}
-              onToggle={() => toggle(key)}
-              onOpen={() => void openOnline(work)}
-              onContextMenu={(event) => {
-                event.preventDefault()
-                setMenu({ x: event.clientX, y: event.clientY, work })
-              }}
-              tags={work.downloaded ? <span className="tag ok">已下载</span> : null}
-            />
-          )
-        }}
-        empty={empty}
-        onPageChange={(next) => {
-          setOffset(next)
-          setSelection(new Set())
-          writeViewState(viewKey, { offset: next, scrollTop: 0 })
-        }}
-      />
+          }}
+          empty={empty}
+          onPageChange={(next) => {
+            setOffset(next)
+            setSelection(new Set())
+            writeViewState(viewKey, { offset: next, scrollTop: 0 })
+          }}
+        />
+      </section>
 
       {menu ? (
         <ContextMenu
@@ -946,10 +742,6 @@ export function AuthorPage(props: {
             : `确定删除作品「${deleteTargets[0]?.title || deleteTargets[0]?.workId}」吗？这会删除磁盘上的作品文件夹与下载记录（无法恢复），但不会影响喜欢 / 收藏列表中的原始记录。`}
         </Dialog>
       ) : null}
-
-      <div className="author-foot muted">
-        <Info size={13} /> 已采集作品可按账号筛选；本地作品为该平台下所有已下载到本机的内容。
-      </div>
-    </div>
+    </main>
   )
 }

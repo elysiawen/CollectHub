@@ -94,8 +94,8 @@ export function AuthorWindow() {
   }
 
   return (
-    <div className="desktop-shell">
-      <TitleBar title="CollectHub 作者主页" />
+    <div className="desktop-shell author-shell">
+      <TitleBar title={initial.target?.author ? `${initial.target.author} · 作者主页` : '作者主页'} />
       <div className="author-host">
         {initial.error ? (
           <div className="empty" style={{ padding: '48px 0' }}>
