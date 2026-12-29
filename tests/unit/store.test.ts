@@ -144,19 +144,23 @@ describe('Store accounts and preferences', () => {
     const accounts = store.call('accounts') as Account[]
     expect(accounts).toHaveLength(1)
     expect(accounts[0]!.name).toBe('备用号')
-    expect(store.call('preferences')).toBeTruthy()
+    const defaults = store.call('preferences') as { closeToTray: boolean }
+    expect(defaults.closeToTray).toBe(true)
     const prefs = store.call('updatePreferences', {
       downloadRoot: '/data/media',
       downloadContent: { cover: false, music: true },
-      playback: { volume: 0.4, speed: 1.5, seekStep: 8, shortcuts: { mute: 'KeyB' } }
+      playback: { volume: 0.4, speed: 1.5, seekStep: 8, shortcuts: { mute: 'KeyB' } },
+      closeToTray: false
     }) as {
       downloadRoot: string
       downloadContent: Record<string, boolean>
       playback: { volume: number; speed: number; seekStep: number; shortcuts: Record<string, string> }
+      closeToTray: boolean
     }
     expect(prefs.downloadRoot).toBe('/data/media')
     expect(prefs.downloadContent.cover).toBe(false)
     expect(prefs.downloadContent.music).toBe(true)
+    expect(prefs.closeToTray).toBe(false)
     expect(prefs.playback).toMatchObject({ volume: 0.4, speed: 1.5, seekStep: 8 })
     expect(prefs.playback.shortcuts.mute).toBe('KeyB')
     expect(() =>

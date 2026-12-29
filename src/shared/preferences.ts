@@ -81,7 +81,7 @@ export const appPreferencesSchema = z.object({
   downloadRoot: z.string().default(''),
   downloadContent: downloadContentSchema,
   playback: playbackPreferencesSchema,
-  closeToTray: z.boolean().default(false)
+  closeToTray: z.boolean().default(true)
 })
 export type AppPreferences = z.infer<typeof appPreferencesSchema>
 

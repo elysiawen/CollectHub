@@ -36,6 +36,8 @@ describe('Renderer UI preferences', () => {
     writeTheme('dark')
     expect(readTheme()).toBe('dark')
 
+    expect(readCloseToTray()).toBe(true)
+    writeCloseToTray(false)
     expect(readCloseToTray()).toBe(false)
     writeCloseToTray(true)
     expect(readCloseToTray()).toBe(true)

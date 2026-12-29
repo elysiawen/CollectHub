@@ -62,7 +62,7 @@ export class Application {
   private readonly interactions: InteractionTaskManager
   private readonly pixivEngine: PixivEngine
   private preferencesCache: AppPreferences | null = null
-  private closeToTrayEnabled = false
+  private closeToTrayEnabled = true
   private libraryRevision = 0
   private changeTimer: ReturnType<typeof setTimeout> | null = null
   private changePending = false

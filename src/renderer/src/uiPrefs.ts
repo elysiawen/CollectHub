@@ -18,7 +18,7 @@ export function writeTheme(theme: Theme): void {
 }
 
 export function readCloseToTray(): boolean {
-  return readLocal<unknown>('closeToTray', null) === true
+  return readLocal<unknown>('closeToTray', null) !== false
 }
 
 export function writeCloseToTray(enabled: boolean): void {

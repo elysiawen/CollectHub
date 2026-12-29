@@ -689,7 +689,7 @@ export class Store {
       downloadRoot: this.setting('downloadRoot') ?? '',
       downloadContent,
       playback,
-      closeToTray: this.boolSetting('window.closeToTray', false)
+      closeToTray: this.boolSetting('window.closeToTray', true)
     }
   }
 
