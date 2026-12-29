@@ -4,9 +4,9 @@ import { App } from './App'
 import { AuthorWindow } from './AuthorWindow'
 import { PlayerWindow } from './PlayerWindow'
 import { readLocal } from './localStore'
-import './styles.css'
-import './author.css'
-import './player.css'
+import './styles/global.css'
+import './styles/author.css'
+import './styles/player.css'
 
 const params = new URLSearchParams(window.location.search)
 const isPlayerWindow = params.get('player') === '1'

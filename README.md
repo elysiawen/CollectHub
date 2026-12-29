@@ -1,6 +1,6 @@
 # CollectHub
 
-A desktop app for organizing and downloading your likes and favorites across **Douyin**, **Xiaohongshu (RedNote)**, and **Pixiv** — with an online browser, a shared local library, highest-quality downloads, and a standalone player.
+CollectHub is a desktop app for organizing and downloading your likes and favorites from **Douyin**, **Xiaohongshu (RedNote)**, and **Pixiv**. Browse your collection by account or author, save works to a shared local library, and open them in a standalone player.
 
 Built with **Electron 38 + React 19 + TypeScript + SQLite**.
 
@@ -15,8 +15,8 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
   - Real-time task progress and pause / resume / stop controls with resumable checkpoints.
 - **Online browsing**
   - Unified likes / favorites browser with search, platform/account/type/year/month filters, sorting, and pagination.
-  - Context menu actions such as downloading a single work.
-  - Toast-style task notifications.
+  - Download a single work from its context menu, select multiple works, or download everything matching your filters.
+  - Remove likes or favorites from your platform account individually or in batches. Downloaded files stay in your local library.
 - **Highest-quality downloads**
   - Downloads the best available video/image/live-photo/music files according to your content preferences.
   - Gallery works save their original images without an extra cover; video works and Pixiv ugoira save a cover as needed.
@@ -26,17 +26,17 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
   - Works in progress or downloaded works can be played locally without relying on the platform.
   - Local library data lives in its own database inside the download directory, so it can travel with your files or be re-imported directly from the Local Library page.
 - **Author pages**
-  - Click an author name on any work card to open a dedicated author window with profile info (avatar, banner, bio, follower/following/likes/works stats) fetched from the platform.
-  - Two tabs: **Collected works** and **Local downloads**; the default tab follows the entry point (likes/favorites → collected works, local library → local downloads).
-  - Collected works default to the current account when opened from likes/favorites, or to all accounts when opened from the local library; switch between all accounts and other accounts of the same platform from the toolbar.
-  - Play or download the author's works and manage local downloads directly from the author page.
+  - Click an author's name to see their profile and the works you've collected or downloaded. The window follows the app's light or dark theme and shows an ink-wash landscape when the author has no banner.
+  - Open a profile from Likes or Favorites to see **Collected works** (已采集) for the current account. Open it from the Local Library to start on **Local downloads** (本地作品), with collected works scoped to all accounts on that platform.
+  - Use the sticky toolbar to switch accounts, search, filter by media type or publication date, and sort by publication, collection, or download time. Play works, download a selection, or manage local files directly from the gallery.
+  - By default, CollectHub requests the author's avatar, banner, bio, and statistics from the platform. Turn off **Settings → 作者页 → 联网获取作者资料** to use saved author details the next time you open a profile.
 - **Standalone player**
-  - Separate player window with video, gallery, live photo, and background music support.
-  - Resume position for videos; galleries always start from the first image.
-  - Gallery image loading indicator, adjacent image preloading, and next-work preloading when continuous playback is enabled.
-  - Volume is saved when you adjust it (default 50%), plus configurable keyboard shortcuts, speed, shuffle, continuous play, and comments panel for online works.
+  - Videos resume from the saved position. Hover over the timeline to preview a timestamp, then click or drag to seek.
+  - Galleries start at the first image and support live photos and background music. Use the side arrows or click a timeline segment to jump to an image. Galleries with more than 30 images use a slider.
+  - Open the playlist, work details, or online comments and replies alongside the media. Clean mode hides the controls and side panel until you exit it.
+  - Adjust playback speed, shuffle the queue, or enable continuous playback to preload the next work. The player remembers your volume setting (50% by default).
 - **Privacy-first local storage**
-  - Account data, preferences, playback progress, and download records live in a local SQLite database.
+  - CollectHub stores account data, preferences, playback progress, and download records on your device.
   - Downloaded files are stored under a download root directory that you choose.
 
 ## Supported Platforms
@@ -51,9 +51,9 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) 20+ (tested with modern LTS releases)
-- [pnpm](https://pnpm.io/) 11+
-- Windows (primary target; Electron supports macOS/Linux as well)
+- [Node.js](https://nodejs.org/) 26 is recommended to match CI. The database tests use the built-in `node:sqlite` module.
+- [pnpm](https://pnpm.io/) 11.22.0, pinned in `package.json`
+- Windows (primary target), macOS, or Linux
 - A valid login for the platforms you want to use
 
 ### Install
@@ -143,18 +143,37 @@ pnpm build       # typecheck + production build
    - Use **Collect New** to only fetch newly added items.
    - Use **Full Collect** to fetch the complete list.
    - Favorites support folder sync (Pixiv tags become folders).
-3. Browse, search, and filter works; right-click a card to download it, or use the toolbar to download all / selected works.
-4. Click an author name on any card to open the author page and view that author's collected works and local downloads.
-5. Check download progress in **Download Tasks**.
+3. Click a work to play it or click the author's name to browse their collected works and local downloads.
+4. Right-click a card to download it, or use the toolbar to download selected works or all matching results.
+5. Open **Task Center** (任务中心) to track downloads under **下载任务** and batch removals of likes or favorites under **取消任务**.
 6. Open **Local Library** to manage downloaded works, add them to folders, re-download, delete, or play them.
 7. Use **Settings** to configure the download root, content types, theme, player defaults, and shortcuts.
+
+### Default player shortcuts
+
+Customize these keys in **Settings → 播放器快捷键**. Hover over a player control to see its assigned shortcut.
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play or pause |
+| `←` / `→` | Seek backward or forward (5 seconds by default), or move between gallery images |
+| `P` / `N` | Previous or next work |
+| `↑` / `↓` | Raise or lower the volume |
+| `M` | Mute or unmute |
+| `F` | Toggle fullscreen |
+| `H` | Toggle clean mode |
+| `L` | Toggle the playlist |
+| `C` | Toggle comments for an online work |
+| `A` | Toggle continuous playback |
+
+Press `Esc` in clean mode to restore the controls and the previous side panel. Outside clean mode, `Esc` closes the player.
 
 ## Data Storage
 
 CollectHub keeps online account data and the local library in two separate SQLite databases:
 
 - **Online database** (app state): `<Electron userData>/collecthub.db`
-  - Accounts, likes/favorites collections, works, folders, preferences, settings, playback progress, and download tasks/history.
+  - Accounts, likes, favorites, works, folders, download settings, video playback progress, and task history.
   - On Windows this is typically `%APPDATA%/collecthub-desktop/collecthub.db`.
   - Development builds (`pnpm dev`, unpackaged) use a separate `%APPDATA%/collecthub-desktop-dev` directory, so test data never mixes with an installed release.
 - **Local library database** (local file catalog): inside the download root, named `local-library.db`
@@ -164,6 +183,7 @@ CollectHub keeps online account data and the local library in two separate SQLit
   - Before a download root is chosen, it is stored under `<Electron userData>/local-library/local-library.db` and automatically moves into the download root once a root is selected.
   - Copying the download folder to another computer lets CollectHub pick up the local library automatically after selecting the same download root.
   - You can also use **Local Library → Import Local Library** to choose a `local-library.db` file and restore the file records; relative paths follow whichever download root is currently configured.
+- **Interface preferences** live in the app's `localStorage`. These include the theme, close-to-tray behavior, author profile lookup setting, playback defaults, volume, and keyboard shortcuts.
 - Browser sessions: `<Electron userData>/Partitions/collecthub-<accountId>`
 - Downloaded files: user-selected download root, organized by platform / author / work (for example `xhs/<authorId>/<workId>`; the database platform id for Xiaohongshu is `xhs`).
 - Encrypted/authenticated cookies stay in Chromium's local profile and are never uploaded anywhere by the app.
@@ -176,11 +196,21 @@ CollectHub/
 │  ├─ main/                 # Electron main process
 │  │  ├─ index.ts           # App bootstrap, windows, IPC, media request headers
 │  │  ├─ application.ts     # Command router / app-level orchestration
-│  │  ├─ services/          # Auth, collection, favorites, downloads
+│  │  ├─ services/          # Auth, collection, favorites, downloads, interactions
 │  │  ├─ storage/           # Online/local SQLite stores and worker protocol
 │  │  └─ platforms/         # Douyin / xhs / Pixiv adapters & engines
 │  ├─ preload/              # Safe renderer bridge
-│  ├─ renderer/             # React UI
+│  ├─ renderer/src/         # React UI
+│  │  ├─ main.tsx           # Window selection and stylesheet imports
+│  │  ├─ App.tsx            # Main window
+│  │  ├─ AuthorWindow.tsx   # Author profiles and works
+│  │  ├─ PlayerWindow.tsx   # Standalone player
+│  │  ├─ components/        # Pages, media controls, and shared UI
+│  │  ├─ assets/            # App icon and default author banner
+│  │  └─ styles/
+│  │     ├─ global.css      # Theme variables, shared controls, and main app
+│  │     ├─ author.css      # Author window
+│  │     └─ player.css      # Player window and side panels
 │  └─ shared/               # Contracts, preferences, IPC channel names
 ├─ tests/unit/              # Vitest unit tests
 ├─ scripts/                 # Helper scripts
@@ -195,7 +225,7 @@ CollectHub/
 - **Local library and online data** share a common presentation layer (`MediaCard`, filters, toolbars, paging), and likes/favorites share `WorkBrowserPage`.
 - **State consistency**: list queries use identity guards to avoid stale data from previous accounts/filters/pages, and account switching is optimistic in the UI with rollback on failure.
 - **Download isolation**: download tasks resolve the correct account per platform item, support pause/stop without race conditions, and resume partial files.
-- **Split local storage**: `local-library.db` inside the download directory stores only local files, their metadata, tags, and groups; download tasks, settings, and playback progress stay in the main app database.
+- **Split local storage** keeps the file catalog in `local-library.db` alongside the downloads. The main database holds account data, task history, and video progress. The renderer saves interface preferences in `localStorage`.
 
 ## Limitations & Notes
 

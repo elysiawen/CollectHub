@@ -65,7 +65,7 @@
   width: min(59%, 880px);
   z-index: -1;
   background: linear-gradient(120deg, var(--paper), transparent 68%),
-    url('./assets/author-landscape.webp') right center / cover no-repeat;
+    url('../assets/author-landscape.webp') right center / cover no-repeat;
   mask-image: linear-gradient(90deg, transparent, #0001 23%, #000 55%);
 }
 .author-header::after {
