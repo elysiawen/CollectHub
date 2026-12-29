@@ -7,7 +7,6 @@ import type { QueueEntry } from './Player'
 
 const SORT_OPTIONS: SortOption[] = [
   { value: 'published', label: '按发布时间' },
-  { value: 'collected', label: '按采集先后' },
   { value: 'liked', label: '按点赞先后' }
 ]
 

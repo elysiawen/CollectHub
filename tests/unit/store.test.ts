@@ -244,6 +244,13 @@ describe('Store like collection', () => {
     expect(page.items.map((work) => work.id)).toEqual(['103', '102', '101'])
     expect(page.items[0]!.downloaded).toBe(false)
     expect(page.items[0]!.firstSeen).toBeTypeOf('number')
+    const byLike = queryInput({ accountId, sort: 'liked' })
+    expect(
+      (store.call('query', byLike) as LibraryPage).items.map((work) => work.id)
+    ).toEqual(['101', '102', '103'])
+    expect(
+      (store.call('matchingWorks', byLike) as Work[]).map((work) => work.id)
+    ).toEqual(['101', '102', '103'])
 
     const searched = store.call(
       'query',
@@ -394,6 +401,8 @@ describe('Store like collection', () => {
       cursor: '0'
     })
     expect(task.reason).toContain('遇到已采集')
+    const likes = store.call('query', queryInput({ accountId, sort: 'liked' })) as LibraryPage
+    expect(likes.items.map((work) => work.id)).toEqual(['103', '104', '101', '102'])
     expect(store.call('checkpoint', { accountId })).toEqual({ cursor: '0', hasMore: false })
   })
 })
@@ -494,6 +503,11 @@ describe('Store favorites and folders', () => {
       queryInput({ scope: 'favorites', accountId, sort: 'collected' })
     ) as LibraryPage
     expect(all.total).toBe(3)
+    expect(all.items.map((work) => work.id)).toEqual(['201', '202', '203'])
+    const byFolder = queryInput({ scope: 'folder', accountId, folderId: '55', sort: 'collected' })
+    expect(
+      (store.call('query', byFolder) as LibraryPage).items.map((work) => work.id)
+    ).toEqual(['201', '203'])
     const folderPage = store.call(
       'query',
       queryInput({ scope: 'folder', accountId, folderId: '55' })
@@ -606,6 +620,7 @@ describe('Store favorites and folders', () => {
       queryInput({ scope: 'favorites', accountId, sort: 'collected' })
     ) as LibraryPage
     expect(all.total).toBe(4)
+    expect(all.items.map((work) => work.id)).toEqual(['203', '204', '201', '202'])
   })
 })
 

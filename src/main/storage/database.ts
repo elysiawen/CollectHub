@@ -131,15 +131,18 @@ CREATE TABLE account_items (
   workId TEXT NOT NULL,
   firstSeen INTEGER NOT NULL,
   likeOrder INTEGER NOT NULL DEFAULT 0,
+  listRun INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(accountId, workId)
 );
 CREATE INDEX account_items_work ON account_items(platform, workId);
 CREATE INDEX account_items_collected ON account_items(accountId, firstSeen DESC, workId DESC);
+CREATE INDEX account_items_order ON account_items(accountId, listRun DESC, likeOrder);
 
 CREATE TABLE checkpoints (
   accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
   cursor TEXT NOT NULL,
-  hasMore INTEGER NOT NULL
+  hasMore INTEGER NOT NULL,
+  listRun INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE collection_tasks (
@@ -156,7 +159,8 @@ CREATE TABLE collection_tasks (
   added INTEGER NOT NULL DEFAULT 0,
   reason TEXT,
   errorCode TEXT,
-  updatedAt INTEGER NOT NULL
+  updatedAt INTEGER NOT NULL,
+  listRun INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE collection_cursors (
   taskId TEXT NOT NULL REFERENCES collection_tasks(id) ON DELETE CASCADE,
@@ -170,9 +174,12 @@ CREATE TABLE saved_items (
   platform TEXT NOT NULL,
   workId TEXT NOT NULL,
   firstSeen INTEGER NOT NULL,
+  listRun INTEGER NOT NULL DEFAULT 0,
+  favoriteOrder INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(accountId, workId)
 );
 CREATE INDEX saved_items_work ON saved_items(platform, workId);
+CREATE INDEX saved_items_order ON saved_items(accountId, listRun DESC, favoriteOrder);
 
 CREATE TABLE saved_folders (
   accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -190,9 +197,11 @@ CREATE TABLE saved_members (
   platform TEXT NOT NULL,
   workId TEXT NOT NULL,
   seenRun TEXT NOT NULL,
+  folderOrder INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(accountId, folderId, workId)
 );
 CREATE INDEX saved_members_work ON saved_members(platform, workId);
+CREATE INDEX saved_members_order ON saved_members(accountId, folderId, folderOrder);
 
 CREATE TABLE saved_tasks (
   accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -207,7 +216,8 @@ CREATE TABLE saved_tasks (
   added INTEGER NOT NULL DEFAULT 0,
   reason TEXT,
   errorCode TEXT,
-  updatedAt INTEGER NOT NULL
+  updatedAt INTEGER NOT NULL,
+  listRun INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE saved_jobs (
   taskId TEXT NOT NULL REFERENCES saved_tasks(id) ON DELETE CASCADE,
@@ -785,23 +795,21 @@ export class Store {
       if (input.mode !== 'full' && previous && previous.status !== 'completed')
         throw new AppError('TASK_INCOMPLETE', '请先继续或停止未完成的采集任务，再开始新的采集。')
       const saved = this.checkpoint(input.accountId)
-      let phase: 'head' | 'backfill'
-      let cursor: string
-      const backfillCursor: string | null = null
-      if (input.mode === 'new') {
-        phase = 'head'
-        cursor = '0'
-      } else {
-        phase = 'backfill'
-        cursor = saved?.hasMore ? saved.cursor : '0'
-      }
+      const phase = input.mode === 'new' ? 'head' : 'backfill'
+      const cursor = phase === 'backfill' && saved?.hasMore ? saved.cursor : '0'
+      const run =
+        cursor === '0'
+          ? this.nextListRun('account_items', input.accountId)
+          : Number(
+              this.row('SELECT listRun FROM checkpoints WHERE accountId=?', input.accountId)!.listRun
+            )
       this.db.prepare('DELETE FROM collection_tasks WHERE accountId=?').run(input.accountId)
       this.db
         .prepare(
-          `INSERT INTO collection_tasks(accountId, id, platform, mode, phase, status, cursor, backfillCursor, updatedAt)
+          `INSERT INTO collection_tasks(accountId, id, platform, mode, phase, status, cursor, updatedAt, listRun)
            VALUES(?,?,?,?,?,'running',?,?,?)`
         )
-        .run(input.accountId, input.id, account.platform, input.mode, phase, cursor, backfillCursor, now)
+        .run(input.accountId, input.id, account.platform, input.mode, phase, cursor, now, run)
       return this.collection(input.accountId)!
     })
   }
@@ -835,33 +843,60 @@ export class Store {
     })
   }
 
-  private saveLikedItems(
+  // A fresh scan starts at the top. Subsequent pages keep its run and API order.
+  private nextListRun(table: 'account_items' | 'saved_items', accountId: string): number {
+    const row = this.row(`SELECT MAX(listRun) AS latest FROM ${table} WHERE accountId=?`, accountId)
+    return Number(row?.latest ?? 0) + 1
+  }
+
+  private saveListItems(
     account: Account,
     items: Work[],
-    now: number
-  ): { received: number; added: number; previouslyCollected: number } {
-    let added = 0
-    let previouslyCollected = 0
-    let seq = Number(this.setting(`likeSeq:${account.id}`) ?? '0') || 0
-    const exists = this.db.prepare('SELECT 1 FROM account_items WHERE accountId=? AND workId=?')
-    const insert = this.db.prepare(
-      'INSERT INTO account_items(accountId, platform, workId, firstSeen, likeOrder) VALUES(?,?,?,?,?)'
+    now: number,
+    source: 'likes' | 'favorites',
+    mode: 'full' | 'new' | 'folder'
+  ): { added: number; known: number } {
+    const likes = source === 'likes'
+    const table = likes ? 'account_items' : 'saved_items'
+    const order = likes ? 'likeOrder' : 'favoriteOrder'
+    const tasks = likes ? 'collection_tasks' : 'saved_tasks'
+    // Works discovered only through folders belong after synced favorites.
+    const run =
+      mode === 'folder'
+        ? 0
+        : Number(this.row(`SELECT listRun FROM ${tasks} WHERE accountId=?`, account.id)!.listRun)
+    const last = this.row(
+      `SELECT MAX(${order}) AS position FROM ${table} WHERE accountId=? AND listRun=?`,
+      account.id,
+      run
     )
+    let position = Number(last?.position ?? 0)
+    let added = 0
+    let known = 0
+    const insert = this.db.prepare(
+      `INSERT INTO ${table}(accountId, platform, workId, firstSeen, listRun, ${order})
+       VALUES(?,?,?,?,?,?) ON CONFLICT(accountId, workId) DO NOTHING`
+    )
+    const refresh =
+      mode === 'full' && run > 0
+        ? this.db.prepare(
+            `UPDATE ${table} SET listRun=?, ${order}=? WHERE accountId=? AND workId=? AND listRun<?`
+          )
+        : null
     const seen = new Set<string>()
     for (const item of items) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
       this.saveWork(item)
-      if (exists.get(account.id, item.id)) {
-        previouslyCollected += 1
-        continue
+      position += 1
+      const result = insert.run(account.id, account.platform, item.id, now, run, position)
+      if (result.changes) added += 1
+      else {
+        known += 1
+        refresh?.run(run, position, account.id, item.id, run)
       }
-      seq += 1
-      insert.run(account.id, account.platform, item.id, now, seq)
-      added += 1
     }
-    this.setSetting(`likeSeq:${account.id}`, String(seq))
-    return { received: items.length, added, previouslyCollected }
+    return { added, known }
   }
 
   saveCollectionPage(input: {
@@ -903,13 +938,13 @@ export class Store {
       const insertCursor = this.db.prepare('INSERT INTO collection_cursors VALUES(?,?,?)')
       for (const cursor of cursors) insertCursor.run(task.id, task.phase, cursor)
       const now = Date.now()
-      const result = this.saveLikedItems(account, input.items, now)
+      const result = this.saveListItems(account, input.items, now, 'likes', task.mode)
       let phase = task.phase
       let cursor = input.cursor
       let status: CollectionTask['status'] = 'running'
       let reason: string | null = null
       if (task.phase === 'head') {
-        if (result.previouslyCollected > 0) {
+        if (result.known > 0) {
           status = 'completed'
           reason =
             result.added > 0
@@ -924,10 +959,12 @@ export class Store {
       } else {
         this.db
           .prepare(
-            `INSERT INTO checkpoints(accountId, cursor, hasMore) VALUES(?,?,?)
-             ON CONFLICT(accountId) DO UPDATE SET cursor=excluded.cursor, hasMore=excluded.hasMore`
+            `INSERT INTO checkpoints(accountId, cursor, hasMore, listRun)
+             SELECT accountId, ?, ?, listRun FROM collection_tasks WHERE accountId=?
+             ON CONFLICT(accountId) DO UPDATE SET cursor=excluded.cursor, hasMore=excluded.hasMore,
+               listRun=excluded.listRun`
           )
-          .run(input.accountId, input.hasMore ? input.cursor : '0', input.hasMore ? 1 : 0)
+          .run(input.hasMore ? input.cursor : '0', input.hasMore ? 1 : 0, input.accountId)
         if (!input.hasMore) {
           status = 'completed'
           reason = '平台已返回列表末尾。'
@@ -943,7 +980,7 @@ export class Store {
           phase,
           cursor,
           status,
-          result.received,
+          input.items.length,
           result.added,
           reason,
           now,
@@ -1019,13 +1056,14 @@ export class Store {
   favoritesCreate(input: { accountId: string; id: string; stage?: 'all' | 'new' }): FavoritesTask {
     return this.tx(() => {
       const account = this.account(input.accountId)
+      const run = this.nextListRun('saved_items', input.accountId)
       this.db.prepare('DELETE FROM saved_tasks WHERE accountId=?').run(input.accountId)
       this.db
         .prepare(
-          `INSERT INTO saved_tasks(accountId, id, platform, stage, folderId, cursor, status, updatedAt)
-           VALUES(?,?,?,?,NULL,'0','running',?)`
+          `INSERT INTO saved_tasks(accountId, id, platform, stage, folderId, cursor, status, updatedAt, listRun)
+           VALUES(?,?,?,?,NULL,'0','running',?,?)`
         )
-        .run(input.accountId, input.id, account.platform, input.stage ?? 'all', Date.now())
+        .run(input.accountId, input.id, account.platform, input.stage ?? 'all', Date.now(), run)
       return this.favorites(input.accountId)!
     })
   }
@@ -1057,28 +1095,6 @@ export class Store {
           .run(input.status, input.reason, input.errorCode ?? null, Date.now(), input.accountId, input.taskId)
       return this.favorites(input.accountId)!
     })
-  }
-
-  private saveSavedItems(
-    account: Account,
-    items: Work[],
-    now: number
-  ): { added: number; known: number } {
-    let added = 0
-    let known = 0
-    const seen = new Set<string>()
-    const insert = this.db.prepare(
-      'INSERT OR IGNORE INTO saved_items(accountId, platform, workId, firstSeen) VALUES(?,?,?,?)'
-    )
-    for (const item of items) {
-      if (seen.has(item.id)) continue
-      seen.add(item.id)
-      this.saveWork(item)
-      const result = insert.run(account.id, account.platform, item.id, now)
-      if (Number(result.changes)) added += 1
-      else known += 1
-    }
-    return { added, known }
   }
 
   private nextJob(taskId: string): { folderId: string; cursor: string } | null {
@@ -1149,7 +1165,7 @@ export class Store {
       if (input.stage === 'all') {
         const items = input.items ?? []
         received = items.length
-        added = this.saveSavedItems(account, items, now).added
+        added = this.saveListItems(account, items, now, 'favorites', 'full').added
         if (!input.hasMore) {
           stage = 'folders'
           cursor = '0'
@@ -1158,7 +1174,7 @@ export class Store {
       } else if (input.stage === 'new') {
         const items = input.items ?? []
         received = items.length
-        const saved = this.saveSavedItems(account, items, now)
+        const saved = this.saveListItems(account, items, now, 'favorites', 'new')
         added = saved.added
         if (saved.known > 0 || !input.hasMore) {
           status = 'completed'
@@ -1234,20 +1250,15 @@ export class Store {
         const items = input.items ?? []
         const folder = input.folderId!
         received = items.length
-        added = this.saveSavedItems(account, items, now).added
-        const existsMember = this.db.prepare(
-          'SELECT 1 FROM saved_members WHERE accountId=? AND folderId=? AND workId=?'
-        )
+        added = this.saveListItems(account, items, now, 'favorites', 'folder').added
         const insertMember = this.db.prepare(
-          'INSERT INTO saved_members(accountId, folderId, platform, workId, seenRun) VALUES(?,?,?,?,?)'
+          `INSERT INTO saved_members(accountId, folderId, platform, workId, seenRun, folderOrder)
+           VALUES(?,?,?,?,?,?) ON CONFLICT(accountId, folderId, workId) DO UPDATE SET
+             seenRun=excluded.seenRun, platform=excluded.platform, folderOrder=excluded.folderOrder
+           WHERE saved_members.seenRun<>excluded.seenRun`
         )
-        const markMember = this.db.prepare(
-          'UPDATE saved_members SET seenRun=?, platform=? WHERE accountId=? AND folderId=? AND workId=?'
-        )
-        for (const item of items) {
-          if (existsMember.get(account.id, folder, item.id))
-            markMember.run(task.id, account.platform, account.id, folder, item.id)
-          else insertMember.run(account.id, folder, account.platform, item.id, task.id)
+        for (const [index, item] of items.entries()) {
+          insertMember.run(account.id, folder, account.platform, item.id, task.id, task.received + index)
         }
         this.db
           .prepare('UPDATE saved_jobs SET cursor=? WHERE taskId=? AND folderId=?')
@@ -1333,13 +1344,11 @@ export class Store {
     where: string[]
     params: (string | number)[]
     firstSeen: string
-    likeOrder: string
   } {
     const where: string[] = []
     const params: (string | number)[] = []
     let from: string
     let firstSeen = 'ai.firstSeen'
-    let likeOrder = 'ai.likeOrder'
     if (input.scope === 'likes') {
       if (!input.accountId) throw new AppError('INVALID_INPUT', '缺少账号参数。')
       from = 'FROM account_items ai JOIN works w ON w.platform=ai.platform AND w.id=ai.workId'
@@ -1351,7 +1360,6 @@ export class Store {
       where.push('si.accountId=?')
       params.push(input.accountId)
       firstSeen = 'si.firstSeen'
-      likeOrder = 'si.firstSeen'
     } else if (input.scope === 'folder') {
       if (!input.accountId || !input.folderId) throw new AppError('INVALID_INPUT', '缺少收藏夹参数。')
       from = `FROM saved_members sm JOIN works w ON w.platform=sm.platform AND w.id=sm.workId
@@ -1359,7 +1367,6 @@ export class Store {
       where.push('sm.accountId=?', 'sm.folderId=?')
       params.push(input.accountId, input.folderId)
       firstSeen = 'COALESCE(si.firstSeen,0)'
-      likeOrder = 'COALESCE(si.firstSeen,0)'
     } else if (input.scope === 'author') {
       if (!input.platform) throw new AppError('INVALID_INPUT', '缺少平台参数。')
       const authorId = (input.authorId ?? '').trim()
@@ -1384,7 +1391,6 @@ export class Store {
         params.push(authorName)
       }
       firstSeen = 'c.firstSeen'
-      likeOrder = 'c.firstSeen'
     } else {
       throw new AppError('INVALID_INPUT', '不支持的查询范围。')
     }
@@ -1399,20 +1405,19 @@ export class Store {
     }
     if (input.mediaType === 'video') where.push("w.mediaType='video'")
     if (input.mediaType === 'gallery') where.push("w.mediaType='gallery'")
-    return { from, where, params, firstSeen, likeOrder }
+    return { from, where, params, firstSeen }
   }
 
   private orderFor(input: Filter, firstSeen: string): string {
-    switch (input.sort) {
-      case 'collected':
-        return `${firstSeen} DESC, w.id DESC`
-      case 'liked':
-        return input.scope === 'likes'
-          ? `ai.likeOrder DESC, ai.firstSeen DESC, w.id DESC`
-          : `${firstSeen} DESC, w.id DESC`
-      default:
-        return 'w.publishedAt DESC, w.id DESC'
-    }
+    if (input.scope === 'likes' && input.sort === 'liked')
+      return 'ai.listRun DESC, ai.likeOrder ASC, w.id DESC'
+    if (input.scope === 'favorites' && input.sort === 'collected')
+      return 'si.listRun DESC, si.favoriteOrder ASC, w.id DESC'
+    if (input.scope === 'folder' && input.sort === 'collected')
+      return 'sm.folderOrder ASC, w.id DESC'
+    if (input.sort === 'collected' || input.sort === 'liked')
+      return `${firstSeen} DESC, w.id DESC`
+    return 'w.publishedAt DESC, w.id DESC'
   }
 
   private applyTimeFilters(

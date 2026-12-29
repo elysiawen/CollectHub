@@ -95,6 +95,7 @@ uploads the artifacts, and (for version tags only) publishes them to a GitHub Re
 The Release is created first, and each platform uploads its installers and update metadata as soon as
 that platform finishes, without waiting for the other platforms:
 
+
 | Runner | Architectures | Artifacts |
 | --- | --- | --- |
 | `windows-latest` | x64, arm64 | NSIS installer (`CollectHub-Setup-<version>-<arch>.exe`, plus combined multi-arch installer) and portable zip |
