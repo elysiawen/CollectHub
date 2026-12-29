@@ -86,7 +86,8 @@ export const commands = {
     authorSecUid: z.string().trim().max(200).nullable().default(null),
     authorName: z.string().trim().max(500).default(''),
     workId: workIdSchema.nullable().default(null),
-    accountId: idSchema.nullable().default(null)
+    accountId: idSchema.nullable().default(null),
+    online: z.boolean().default(true)
   }),
 
   query: querySchema,

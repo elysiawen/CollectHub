@@ -35,6 +35,7 @@ import {
 } from './LibraryUI'
 import { MediaCard } from './MediaCard'
 import type { QueueEntry } from './Player'
+import { readAuthorProfileOnline } from '../uiPrefs'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 48
@@ -113,13 +114,18 @@ export function AuthorPage(props: {
   } | null>(null)
   const [deleteTargets, setDeleteTargets] = useState<DownloadItemInfo[] | null>(null)
   const [profile, setProfile] = useState<AuthorProfile | null>(null)
+  const [profileLoaded, setProfileLoaded] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
   const [bannerBroken, setBannerBroken] = useState(false)
   const pageRef = useRef<HTMLDivElement>(null)
+  const [onlineEnabled] = useState(readAuthorProfileOnline)
+  const authorName = profile?.nickname || target.author
+  const displayName = authorName || '未知作者'
 
   useEffect(() => {
     let alive = true
     setProfile(null)
+    setProfileLoaded(false)
     setAvatarBroken(false)
     setBannerBroken(false)
     call('authorProfile', {
@@ -128,12 +134,16 @@ export function AuthorPage(props: {
       authorSecUid: target.authorSecUid,
       authorName: target.author,
       workId: target.workId,
-      accountId: target.accountId
+      accountId: target.accountId,
+      online: onlineEnabled
     })
       .then((data) => {
         if (alive) setProfile(data)
       })
       .catch(() => undefined)
+      .finally(() => {
+        if (alive) setProfileLoaded(true)
+      })
     return () => {
       alive = false
     }
@@ -332,7 +342,10 @@ export function AuthorPage(props: {
       const index = works.findIndex((item) => item.platform === work.platform && item.id === work.id)
       const queue = index >= 0 ? works : [work]
       const capped = capQueue(
-        queue.map((item) => onlineEntry(item, actionAccountId)),
+        queue.map((item) => ({
+          ...onlineEntry(item, actionAccountId),
+          author: authorName || item.author
+        })),
         Math.max(0, index)
       )
       onPlay(capped.entries, capped.index)
@@ -398,7 +411,7 @@ export function AuthorPage(props: {
         platform: entry.platform,
         workId: entry.workId,
         title: entry.title,
-        author: entry.author,
+        author: authorName || entry.author,
         coverUrl: entry.coverUrl,
         accountId: null,
         local: true
@@ -415,7 +428,7 @@ export function AuthorPage(props: {
     void run('download', async () => {
       await call('downloadStart', {
         accountId: actionAccountId,
-        source: `作者：${target.author || target.authorId}`.slice(0, 200),
+        source: `作者：${authorName || target.authorId}`.slice(0, 200),
         items: works.map((work) => ({ platform: work.platform, workId: work.id }))
       })
       notify(`已创建下载任务（${works.length} 个作品），可前往本地库查看进度。`, 'success')
@@ -439,7 +452,7 @@ export function AuthorPage(props: {
       }
       await call('downloadStart', {
         accountId: actionAccountId,
-        source: `作者：${target.author || target.authorId}`.slice(0, 200),
+        source: `作者：${authorName || target.authorId}`.slice(0, 200),
         items: works.map((work) => ({ platform: work.platform, workId: work.id }))
       })
       notify(`已创建下载任务（${works.length} 个作品），已下载过的会自动跳过。`, 'success')
@@ -642,7 +655,6 @@ export function AuthorPage(props: {
       />
     )
 
-  const displayName = profile?.nickname || target.author || '未知作者'
   const avatarUrl = avatarBroken ? null : (profile?.avatarUrl ?? null)
   const bannerUrl = bannerBroken ? null : (profile?.bannerUrl ?? null)
   const initial = displayName.trim().slice(0, 1).toUpperCase() || '?'
@@ -652,6 +664,21 @@ export function AuthorPage(props: {
     { label: '关注', value: profile?.followingCount != null ? formatNumber(profile.followingCount) : '—' },
     { label: '获赞', value: profile?.likeCount != null ? formatNumber(profile.likeCount) : '—' }
   ]
+  const hasRemoteProfile =
+    !!profile &&
+    (!!profile.avatarUrl ||
+      !!profile.bannerUrl ||
+      !!profile.signature ||
+      !!profile.location ||
+      profile.workCount != null ||
+      profile.followerCount != null ||
+      profile.followingCount != null ||
+      profile.likeCount != null)
+  const compactHero = !onlineEnabled || (profileLoaded && !hasRemoteProfile)
+  const localStats: { label: string; value: string }[] = []
+  if (counts.online != null)
+    localStats.push({ label: '已采集作品', value: formatNumber(counts.online) })
+  if (counts.local != null) localStats.push({ label: '本地作品', value: formatNumber(counts.local) })
 
   return (
     <div
@@ -659,7 +686,10 @@ export function AuthorPage(props: {
       ref={pageRef}
       onScroll={(event) => writeViewState(viewKey, { scrollTop: event.currentTarget.scrollTop })}
     >
-      <section className="author-hero" data-platform={target.platform}>
+      <section
+        className={`author-hero ${compactHero ? 'is-compact' : ''}`}
+        data-platform={target.platform}
+      >
         <div className="author-banner">
           {bannerUrl ? (
             <img
@@ -688,9 +718,21 @@ export function AuthorPage(props: {
                   <BadgeCheck size={14} /> 已认证
                 </span>
               ) : null}
+              {compactHero ? (
+                <span
+                  className="author-local-chip"
+                  title={
+                    onlineEnabled
+                      ? '未获取到平台作者资料，当前仅显示本地数据。'
+                      : '设置中已关闭「联网获取作者资料」，当前仅显示本地数据。'
+                  }
+                >
+                  <Info size={12} /> 本地数据
+                </span>
+              ) : null}
             </div>
             <div className="author-subline">
-              {target.author ? <span>@{target.author}</span> : null}
+              {authorName ? <span>@{authorName}</span> : null}
               {target.authorId ? <span>ID {target.authorId}</span> : null}
               {profile?.location ? (
                 <span className="author-location">
@@ -709,12 +751,29 @@ export function AuthorPage(props: {
           </div>
         </div>
         <div className="author-stats-bar">
-          {stats.map((stat) => (
-            <div className="author-stat" key={stat.label}>
-              <b>{stat.value}</b>
-              <span>{stat.label}</span>
-            </div>
-          ))}
+          {compactHero ? (
+            <>
+              {localStats.map((stat) => (
+                <div className="author-stat" key={stat.label}>
+                  <b>{stat.value}</b>
+                  <span>{stat.label}</span>
+                </div>
+              ))}
+              <span className="author-local-note">
+                <Info size={13} />
+                {onlineEnabled
+                  ? '未获取到平台资料，当前仅使用本地数据'
+                  : '已关闭联网获取作者资料，当前仅使用本地数据'}
+              </span>
+            </>
+          ) : (
+            stats.map((stat) => (
+              <div className="author-stat" key={stat.label}>
+                <b>{stat.value}</b>
+                <span>{stat.label}</span>
+              </div>
+            ))
+          )}
         </div>
       </section>
 
@@ -743,7 +802,7 @@ export function AuthorPage(props: {
                 mediaType={item.mediaType}
                 isLive={item.isLive}
                 title={item.title}
-                author={item.author}
+                author={authorName || item.author}
                 publishedAt={item.publishedAt}
                 durationMs={item.durationMs}
                 selected={selection.has(key)}
@@ -777,7 +836,7 @@ export function AuthorPage(props: {
               mediaType={work.mediaType}
               isLive={work.isLive}
               title={work.title}
-              author={work.author}
+              author={authorName || work.author}
               publishedAt={work.publishedAt}
               durationMs={work.durationMs}
               selected={selection.has(key)}

@@ -39,6 +39,15 @@ import { InteractionTaskManager } from './services/interactions'
 
 const ACTIVE_ACCOUNT_KEY = 'activeAccountId'
 
+interface AuthorProfileInput {
+  platform: string
+  authorId: string
+  authorSecUid: string | null
+  authorName: string
+  workId: string | null
+  accountId: string | null
+}
+
 function parseTheme(value: string | null): Theme {
   const parsed = themeSchema.safeParse(value)
   return parsed.success ? parsed.data : 'light'
@@ -327,18 +336,8 @@ export class Application {
     }
   }
 
-  private async loadAuthorProfile(
-    input: {
-      platform: string
-      authorId: string
-      authorSecUid: string | null
-      authorName: string
-      workId: string | null
-      accountId: string | null
-    },
-    key: string
-  ): Promise<AuthorProfile> {
-    const profile: AuthorProfile = {
+  private baseAuthorProfile(input: AuthorProfileInput): AuthorProfile {
+    return {
       platform: input.platform,
       authorId: input.authorId,
       nickname: input.authorName,
@@ -352,6 +351,10 @@ export class Application {
       location: null,
       verified: null
     }
+  }
+
+  private async loadAuthorProfile(input: AuthorProfileInput, key: string): Promise<AuthorProfile> {
+    const profile = this.baseAuthorProfile(input)
     let ok = false
     if (input.accountId && (input.authorId || input.workId)) {
       try {
@@ -503,6 +506,7 @@ export class Application {
         return null
       }
       case 'authorProfile': {
+        if (input.online === false) return this.baseAuthorProfile(input as AuthorProfileInput)
         const key = `${input.platform}:${input.authorId}:${input.authorSecUid ?? ''}:${input.accountId ?? ''}`
         const cached = this.authorProfiles.get(key)
         if (cached && Date.now() - cached.at < 10 * 60_000) return cached.profile

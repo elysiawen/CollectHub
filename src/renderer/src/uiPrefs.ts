@@ -25,6 +25,14 @@ export function writeCloseToTray(enabled: boolean): void {
   writeLocal('closeToTray', enabled)
 }
 
+export function readAuthorProfileOnline(): boolean {
+  return readLocal<unknown>('authorProfileOnline', true) !== false
+}
+
+export function writeAuthorProfileOnline(enabled: boolean): void {
+  writeLocal('authorProfileOnline', enabled)
+}
+
 export function readPlaybackPreferences(): PlaybackPreferences {
   const parsed = playbackPreferencesSchema.safeParse(
     readLocal<unknown>('playbackPreferences', {})

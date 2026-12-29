@@ -10,7 +10,8 @@ import {
   RefreshCw,
   RotateCcw,
   Sun,
-  Trash2
+  Trash2,
+  UserRound
 } from 'lucide-react'
 import type {
   AppPreferences,
@@ -31,7 +32,9 @@ import { call, errorMessage } from '../api'
 import { formatBytes } from '../format'
 import {
   patchPlaybackPreferences,
+  readAuthorProfileOnline,
   readPlaybackPreferences,
+  writeAuthorProfileOnline,
   type PlaybackPreferencesPatch
 } from '../uiPrefs'
 import { readLocal, writeLocal } from '../localStore'
@@ -74,10 +77,16 @@ export function SettingsPage(props: {
   const [favoritesPinned, setFavoritesPinned] = useState(
     () => readLocal<unknown>('favoritesFolderPinned', false) === true
   )
+  const [authorProfileOnline, setAuthorProfileOnline] = useState(readAuthorProfileOnline)
 
   const changeFavoritesPinned = (enabled: boolean) => {
     setFavoritesPinned(enabled)
     writeLocal('favoritesFolderPinned', enabled)
+  }
+
+  const changeAuthorProfileOnline = (enabled: boolean) => {
+    setAuthorProfileOnline(enabled)
+    writeAuthorProfileOnline(enabled)
   }
 
   useEffect(() => {
@@ -252,7 +261,7 @@ export function SettingsPage(props: {
       <div className="page-header">
         <div>
           <h1 className="page-title">设置</h1>
-          <p className="page-sub">下载目录、下载内容、窗口行为、外观与播放默认值，以及播放器快捷键。</p>
+          <p className="page-sub">下载目录、下载内容、窗口行为、作者页、外观与播放默认值，以及播放器快捷键。</p>
         </div>
       </div>
 
@@ -343,6 +352,41 @@ export function SettingsPage(props: {
                   type="checkbox"
                   checked={props.closeToTray}
                   onChange={(event) => props.onCloseToTrayChange(event.target.checked)}
+                />
+                <span className="switch-track">
+                  <span className="switch-thumb" />
+                </span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="settings-section-head">
+            <h2>
+              <span className="section-icon">
+                <UserRound size={15} />
+              </span>
+              作者页
+            </h2>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-label">
+              <b>联网获取作者资料</b>
+              <small>
+                开启后打开作者页会从平台获取头像、背景图、昵称与作品 / 粉丝等统计信息；关闭后不发起网络请求，只使用数据库中已保存的作者信息。
+              </small>
+            </div>
+            <div className="setting-control">
+              <span className="muted" style={{ fontSize: 12 }}>
+                {authorProfileOnline ? '已开启' : '已关闭'}
+              </span>
+              <label className="switch" title="联网获取作者资料">
+                <input
+                  type="checkbox"
+                  checked={authorProfileOnline}
+                  onChange={(event) => changeAuthorProfileOnline(event.target.checked)}
                 />
                 <span className="switch-track">
                   <span className="switch-thumb" />
