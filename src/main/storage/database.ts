@@ -37,7 +37,7 @@ import { DownloadStore } from './downloads'
 import { InteractionTaskStore } from './interactions'
 
 const SCHEMA_VERSION = 1
-const LOCAL_SCHEMA_VERSION = 1
+const LOCAL_SCHEMA_VERSION = 2
 const validCursor = (cursor: string): boolean => /^[A-Za-z0-9_=\-+/:.]{1,300}$/.test(cursor)
 
 const workYear = "CAST(strftime('%Y',w.publishedAt,'unixepoch','localtime') AS INTEGER)"
@@ -337,11 +337,16 @@ CREATE TABLE local_members (
 );
 CREATE INDEX local_members_work ON local_members(platform, workId);
 CREATE TABLE local_tags (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE
+);
+CREATE TABLE local_work_tags (
   platform TEXT NOT NULL,
   workId TEXT NOT NULL,
-  tag TEXT NOT NULL,
-  PRIMARY KEY(platform, workId, tag)
-);
+  tagId INTEGER NOT NULL REFERENCES local_tags(id) ON DELETE CASCADE,
+  PRIMARY KEY(platform, workId, tagId)
+) WITHOUT ROWID;
+CREATE INDEX local_work_tags_tag ON local_work_tags(tagId, platform, workId);
 `
 
 const localTables = [
@@ -349,7 +354,8 @@ const localTables = [
   'local_files',
   'local_folders',
   'local_members',
-  'local_tags'
+  'local_tags',
+  'local_work_tags'
 ] as const
 
 const localCopyColumns: Record<(typeof localTables)[number], string> = {
@@ -359,7 +365,8 @@ const localCopyColumns: Record<(typeof localTables)[number], string> = {
     'id, platform, workId, kind, indexNo, fileName, filePath, mimeType, sizeBytes, downloadedBytes, width, height, status, error, createdAt, completedAt',
   local_folders: 'id, title',
   local_members: 'folderId, platform, workId',
-  local_tags: 'platform, workId, tag'
+  local_tags: 'id, name',
+  local_work_tags: 'platform, workId, tagId'
 }
 
 type Row = Record<string, any>
@@ -439,6 +446,22 @@ export class Store {
         try {
           if (version.user_version === 0) {
             this.db.exec(mode === 'local' ? localSchema : onlineSchema)
+          } else if (mode === 'local' && version.user_version < 2) {
+            // Unreleased: reset tag storage to the normalized schema without migrating old tags.
+            this.db.exec(`
+              DROP TABLE IF EXISTS local_tags;
+              CREATE TABLE local_tags (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE
+              );
+              CREATE TABLE local_work_tags (
+                platform TEXT NOT NULL,
+                workId TEXT NOT NULL,
+                tagId INTEGER NOT NULL REFERENCES local_tags(id) ON DELETE CASCADE,
+                PRIMARY KEY(platform, workId, tagId)
+              ) WITHOUT ROWID;
+              CREATE INDEX local_work_tags_tag ON local_work_tags(tagId, platform, workId);
+            `)
           }
           this.db.exec(`PRAGMA user_version=${expectedVersion}`)
           this.db.exec('COMMIT')
@@ -1539,6 +1562,7 @@ export class Store {
         for (const table of [
           'local_members',
           'local_folders',
+          'local_work_tags',
           'local_tags',
           'local_files',
           'local_items'
@@ -1553,7 +1577,8 @@ export class Store {
           'local_folders',
           'local_files',
           'local_members',
-          'local_tags'
+          'local_tags',
+          'local_work_tags'
         ] as const) {
           const columns = localCopyColumns[table]
           this.db.exec(

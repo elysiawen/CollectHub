@@ -414,9 +414,18 @@ export class DownloadStore {
           now,
           now
         )
-      this.db.prepare('DELETE FROM local_tags WHERE platform=? AND workId=?').run(platform, workId)
-      const insertTag = this.db.prepare('INSERT OR IGNORE INTO local_tags(platform, workId, tag) VALUES(?,?,?)')
-      for (const tag of meta.tags.slice(0, 100)) insertTag.run(platform, workId, tag.slice(0, 100))
+      this.db.prepare('DELETE FROM local_work_tags WHERE platform=? AND workId=?').run(platform, workId)
+      const insertTag = this.db.prepare('INSERT OR IGNORE INTO local_tags(name) VALUES(?)')
+      const selectTag = this.db.prepare('SELECT id FROM local_tags WHERE name=?')
+      const linkTag = this.db.prepare(
+        'INSERT OR IGNORE INTO local_work_tags(platform, workId, tagId) VALUES(?,?,?)'
+      )
+      for (const tag of meta.tags.slice(0, 100)) {
+        const name = tag.slice(0, 100)
+        insertTag.run(name)
+        const row = selectTag.get(name) as { id: number } | undefined
+        if (row) linkTag.run(platform, workId, row.id)
+      }
       return null
     })
   }
@@ -649,7 +658,15 @@ export class DownloadStore {
     if (!row) return null
     const item = mapItem(row, (source) => this.itemDirPath(source))
     item.tags = (
-      this.db.prepare('SELECT tag FROM local_tags WHERE platform=? AND workId=? ORDER BY tag').all(platform, workId) as Row[]
+      this.db
+        .prepare(
+          `SELECT t.name AS tag
+           FROM local_work_tags wt
+           JOIN local_tags t ON t.id = wt.tagId
+           WHERE wt.platform=? AND wt.workId=?
+           ORDER BY t.name`
+        )
+        .all(platform, workId) as Row[]
     ).map((tag) => String(tag.tag))
     item.folderIds = (
       this.db
@@ -776,7 +793,10 @@ export class DownloadStore {
         .prepare('SELECT filePath FROM local_files WHERE platform=? AND workId=?')
         .all(platform, workId) as Row[]
       this.db.prepare('DELETE FROM local_files WHERE platform=? AND workId=?').run(platform, workId)
-      this.db.prepare('DELETE FROM local_tags WHERE platform=? AND workId=?').run(platform, workId)
+      this.db.prepare('DELETE FROM local_work_tags WHERE platform=? AND workId=?').run(platform, workId)
+      this.db
+        .prepare('DELETE FROM local_tags WHERE id NOT IN (SELECT DISTINCT tagId FROM local_work_tags)')
+        .run()
       this.db.prepare('DELETE FROM local_members WHERE platform=? AND workId=?').run(platform, workId)
       this.db.prepare('DELETE FROM local_items WHERE platform=? AND workId=?').run(platform, workId)
       return {

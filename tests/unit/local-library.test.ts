@@ -188,4 +188,78 @@ describe('local library split storage', () => {
       /找不到所选本地库文件/
     )
   })
+
+  it('stores tags in a shared dictionary and prunes unused entries on delete', () => {
+    const file = join(tempDir(), 'local-library.db')
+    const store = openLocal(file)
+    const now = Date.now()
+    const meta = (title: string, tags: string[]) => ({
+      title,
+      author: '作者',
+      authorId: 'author-1',
+      authorSecUid: null,
+      publishedAt: 1700000000,
+      coverUrl: null,
+      mediaType: 'gallery' as const,
+      isLive: false,
+      durationMs: null,
+      likeCount: null,
+      commentCount: null,
+      collectCount: null,
+      shareCount: null,
+      sourceUrl: null,
+      sourceType: null,
+      videoWidth: null,
+      videoHeight: null,
+      videoFps: null,
+      videoBitrate: null,
+      videoCodec: null,
+      qualityLabel: null,
+      tags
+    })
+    for (const [workId, tags] of [
+      ['101', ['旅行', '摄影', '旅行']],
+      ['102', ['旅行', '美食']]
+    ] as const) {
+      store.call('downloadSaveItemMeta', {
+        platform: 'xhs',
+        workId,
+        sourceAccountId: 'acc-1',
+        meta: meta(workId, [...tags]),
+        now
+      })
+    }
+    const tagsOf = (workId: string) =>
+      (
+        store.call('downloadItemDetail', { platform: 'xhs', workId }) as {
+          item: { tags: string[] }
+        }
+      ).item.tags
+    expect(tagsOf('101')).toEqual(['摄影', '旅行'])
+    expect(tagsOf('102')).toEqual(['旅行', '美食'])
+    const raw = new DatabaseSync(file, { readOnly: true })
+    try {
+      expect(raw.prepare('SELECT count(*) AS n FROM local_tags').get()).toEqual({ n: 3 })
+      expect(raw.prepare('SELECT count(*) AS n FROM local_work_tags').get()).toEqual({ n: 4 })
+    } finally {
+      raw.close()
+    }
+    store.call('downloadDeleteItem', { platform: 'xhs', workId: '101' })
+    const afterFirst = new DatabaseSync(file, { readOnly: true })
+    try {
+      expect(afterFirst.prepare('SELECT count(*) AS n FROM local_tags').get()).toEqual({ n: 2 })
+    } finally {
+      afterFirst.close()
+    }
+    store.call('downloadDeleteItem', { platform: 'xhs', workId: '102' })
+    const afterSecond = new DatabaseSync(file, { readOnly: true })
+    try {
+      expect(afterSecond.prepare('SELECT count(*) AS n FROM local_tags').get()).toEqual({ n: 0 })
+      expect(afterSecond.prepare('SELECT count(*) AS n FROM local_work_tags').get()).toEqual({
+        n: 0
+      })
+    } finally {
+      afterSecond.close()
+    }
+  })
 })
