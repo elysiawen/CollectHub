@@ -873,7 +873,8 @@ function parseXhsCommentItem(rowRaw: unknown, workId: string): WorkComment | nul
   const row = object(rowRaw)
   const cid = text(row.id ?? row.comment_id ?? row.cid)
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(cid)) return null
-  if (row.note_id != null && String(row.note_id) !== workId)
+  const noteId = row.note_id ?? row.noteId
+  if (noteId != null && String(noteId) !== workId)
     throw new AppError('INVALID_RESPONSE', '评论与当前作品不一致，请重试。', 'payload.target_mismatch')
   const user = object(row.user_info ?? row.userInfo ?? row.user)
   const created = finite(row.create_time ?? row.createTime, 0)
@@ -886,55 +887,62 @@ function parseXhsCommentItem(rowRaw: unknown, workId: string): WorkComment | nul
     attachments: commentAttachments(row),
     publishedAt,
     likes: xhsCount(row.like_count ?? row.likedCount),
-    replies: xhsCount(
-      row.sub_comment_count ??
-        row.subCommentCount ??
-        (Array.isArray(row.sub_comments) ? row.sub_comments.length : 0)
+    replies: Math.max(
+      xhsCount(row.sub_comment_count ?? row.subCommentCount),
+      firstArray(row.sub_comments, row.subComments).length
     )
   }
 }
 
-/** Extracts the first page of embedded replies each top-level comment carries. */
+/** An empty cursor starts the native reply list. Only null means the preview is complete. */
 export function parseXhsCommentReplies(
   json: unknown,
-  workId: string
-): Map<string, WorkComment[]> {
+  workId: string,
+  commentId: string
+): CommentPage | null {
   const data = assertXhsApi(json)
   const rows = Array.isArray(data.comments) ? data.comments : []
-  const replies = new Map<string, WorkComment[]>()
   for (const rowRaw of rows) {
     const row = object(rowRaw)
-    const cid = text(row.id ?? row.comment_id ?? row.cid)
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(cid)) continue
+    if ((row.id ?? row.comment_id ?? row.cid) !== commentId) continue
+    const root = parseXhsCommentItem(row, workId)
+    if (!root) return null
     const subs = firstArray(row.sub_comments, row.subComments)
-    if (!subs.length) continue
-    const items: WorkComment[] = []
+    const items = new Map<string, WorkComment>()
     for (const subRaw of subs) {
       const item = parseXhsCommentItem(subRaw, workId)
-      if (!item) continue
-      items.push({ ...item, replies: 0 })
+      if (item) items.set(item.id, { ...item, replies: 0 })
     }
-    if (items.length) replies.set(cid, items)
+    const more =
+      (root.replies ?? 0) > items.size ||
+      boolOrNull(row.sub_comment_has_more ?? row.subCommentHasMore) === true
+    const nextCursor = more ? text(row.sub_comment_cursor ?? row.subCommentCursor) : null
+    return { items: [...items.values()], nextCursor }
   }
-  return replies
+  return null
 }
 
 export function parseXhsCommentPage(
   json: unknown,
   workId: string,
-  requestedCursor: string
+  requestedCursor: string,
+  commentId?: string
 ): CommentPage {
   const data = assertXhsApi(json)
-  const hasMore = parseHasMore(data.has_more)
+  const hasMore = parseHasMore(data.has_more ?? data.hasMore)
   const rows = data.comments === null && !hasMore ? [] : data.comments
   if (!Array.isArray(rows))
     throw new AppError('INVALID_RESPONSE', '小红书未返回有效的评论列表，请稍后重试。', 'payload.schema')
   const anchor = requestedCursor === '0' ? '' : requestedCursor
   const items = new Map<string, WorkComment>()
   for (const rowRaw of rows) {
+    const row = object(rowRaw)
+    const rootId = row.root_comment_id ?? row.rootCommentId
+    if (commentId && rootId && rootId !== commentId)
+      throw new AppError('INVALID_RESPONSE', '回复与当前评论不一致，请重试。', 'payload.target_mismatch')
     const item = parseXhsCommentItem(rowRaw, workId)
     if (!item) continue
-    items.set(item.id, item)
+    items.set(item.id, commentId ? { ...item, replies: 0 } : item)
   }
   if (rows.length && !items.size)
     throw new AppError('INVALID_RESPONSE', '小红书未返回有效的评论列表，请稍后重试。', 'payload.schema')

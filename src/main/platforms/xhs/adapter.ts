@@ -1,5 +1,5 @@
 import type { DownloadContentPreferences } from '../../../shared/preferences'
-import type { CommentPage, EngineState, MediaDetail, WorkComment } from '../../../shared/contracts'
+import type { CommentPage, EngineState, MediaDetail } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type {
   AttentionEvent,
@@ -16,8 +16,6 @@ import {
   buildXhsDownloadPlan,
   buildXhsMedia,
   parseXhsAuthorProfile,
-  parseXhsCommentPage,
-  parseXhsCommentReplies,
   parseXhsIdentity,
   parseXhsListPage,
   parseXhsNoteHtml,
@@ -37,7 +35,6 @@ export class XhsAdapter implements PlatformAdapter {
   readonly label = '小红书'
   readonly mediaReferer = 'https://www.xiaohongshu.com/'
   private readonly tokenSources = new Map<string, 'pc_liked' | 'pc_search'>()
-  private readonly commentReplies = new Map<string, Map<string, WorkComment[]>>()
 
   constructor(
     readonly engine: XhsEngine,
@@ -354,46 +351,15 @@ export class XhsAdapter implements PlatformAdapter {
     workId: string,
     options: { commentId?: string; cursor: string }
   ): Promise<CommentPage> {
-    if (options.commentId) {
-      const cached = this.commentReplies.get(workId)?.get(options.commentId)
-      if (cached) return { items: cached, nextCursor: null }
-      const missToken = await this.tokenFor(workId)
-      const missCaptured = await this.engine.captureComments(
-        accountId,
-        workId,
-        missToken,
-        '0',
-        this.tokenSources.get(workId) ?? 'pc_liked'
-      )
-      if (!missCaptured.terminal && missCaptured.json) {
-        this.cacheCommentReplies(workId, missCaptured.json)
-        const replies = this.commentReplies.get(workId)?.get(options.commentId)
-        if (replies) return { items: replies, nextCursor: null }
-      }
-      return { items: [], nextCursor: null }
-    }
     const token = await this.tokenFor(workId)
-    const captured = await this.engine.captureComments(
+    return this.engine.captureComments(
       accountId,
       workId,
       token,
       options.cursor,
-      this.tokenSources.get(workId) ?? 'pc_liked'
+      this.tokenSources.get(workId) ?? 'pc_liked',
+      options.commentId
     )
-    if (captured.terminal) return { items: [], nextCursor: null }
-    if (captured.json) this.cacheCommentReplies(workId, captured.json)
-    return parseXhsCommentPage(captured.json, workId, options.cursor)
-  }
-
-  private cacheCommentReplies(workId: string, json: unknown): void {
-    const replies = parseXhsCommentReplies(json, workId)
-    if (!replies.size) return
-    let bucket = this.commentReplies.get(workId)
-    if (!bucket) {
-      bucket = new Map<string, WorkComment[]>()
-      this.commentReplies.set(workId, bucket)
-    }
-    for (const [commentId, items] of replies) bucket.set(commentId, items)
   }
 
   async buildDownloadPlan(

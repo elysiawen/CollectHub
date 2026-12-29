@@ -149,6 +149,16 @@ pnpm build       # typecheck + production build
 6. Open **Local Library** to manage downloaded works, add them to folders, re-download, delete, or play them.
 7. Use **Settings** to configure the download root, content types, theme, player defaults, and shortcuts.
 
+By default, closing the main window hides CollectHub in the system tray. Use the tray menu to restore the window (**显示主窗口**) or quit the app (**退出 CollectHub**). To change this behavior, turn off **Settings → 窗口 → 关闭按钮最小化到托盘**.
+
+### Comments and replies
+
+Open an online work from Douyin, Xiaohongshu, or Pixiv and press `C` or click the speech bubble to open the comments panel. Scroll down to load more comments.
+
+- Select **查看回复** or **查看 … 条回复** to expand a thread. On Pixiv, the button omits the count when the platform only indicates that replies exist.
+- On Xiaohongshu, a comment may include just one preview reply. Expanding the thread loads the next batch and merges it with the preview, removing duplicates.
+- Select **加载更多回复** to continue a thread or **收起回复** to collapse it. If a page fails to load, select **重试** to retry that page while keeping earlier replies visible.
+
 ### Default player shortcuts
 
 Customize these keys in **Settings → 播放器快捷键**. Hover over a player control to see its assigned shortcut.

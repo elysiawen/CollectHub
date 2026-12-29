@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { DownloadContentPreferences } from '../../src/shared/preferences'
 import { AppError } from '../../src/main/errors'
 import { XhsAdapter } from '../../src/main/platforms/xhs/adapter'
+import { XhsEngine } from '../../src/main/platforms/xhs/engine'
 import {
   buildXhsDownloadPlan,
   buildXhsMedia,
@@ -18,6 +19,8 @@ import {
   xhsImageToken,
   xhsTimeFromNoteId
 } from '../../src/main/platforms/xhs/parse'
+
+vi.mock('electron', () => ({ BrowserWindow: vi.fn(), session: {} }))
 
 const prefs: DownloadContentPreferences = {
   video: true,
@@ -473,6 +476,7 @@ describe('xhs parse', () => {
               content: '一级评论',
               like_count: '10+',
               sub_comment_count: '5',
+              sub_comment_cursor: 'next-replies',
               sub_comments: [
                 {
                   id: 'reply-1',
@@ -489,9 +493,10 @@ describe('xhs parse', () => {
           ]
         }
       },
-      noteFixture.noteId
+      noteFixture.noteId,
+      'comment-1'
     )
-    const items = replies.get('comment-1')
+    const items = replies?.items
     expect(items).toHaveLength(1)
     expect(items?.[0]).toMatchObject({
       id: 'reply-1',
@@ -501,7 +506,7 @@ describe('xhs parse', () => {
       likes: 10,
       replies: 0
     })
-    expect(replies.has('comment-2')).toBe(false)
+    expect(replies?.nextCursor).toBe('next-replies')
   })
 
   it('validates write responses and maps auth errors', () => {
@@ -519,6 +524,106 @@ describe('xhs parse', () => {
       () => parseXhsWriteResult({ code: 1, success: false, msg: '操作失败' }),
       'API_REJECTED'
     )
+  })
+})
+
+describe('xhs reply expansion', () => {
+  const workId = noteFixture.noteId
+  const commentId = 'parent'
+  function capture(rootId: string, cursor: string, comments: object[], next = '') {
+    const path = rootId ? '/api/sns/web/v2/comment/sub/page' : '/api/sns/web/v2/comment/page'
+    const params = new URLSearchParams({ note_id: workId, root_comment_id: rootId, cursor })
+    return {
+      path,
+      url: 'https://edith.xiaohongshu.com' + path + '?' + params,
+      cursor,
+      json: { success: true, data: { comments, has_more: !!next, cursor: next } }
+    }
+  }
+
+  function createThread(count: number, pages: ReturnType<typeof capture>[]) {
+    const parent = {
+      id: commentId,
+      sub_comment_count: String(count),
+      sub_comment_cursor: 'preview',
+      sub_comments: [{ id: 'a' }]
+    }
+    const captures = [
+      capture('', '', [parent]),
+      capture('other', 'preview', [{ id: 'wrong-thread' }])
+    ]
+    const click = vi.fn(() => {
+      const next = pages.shift()
+      if (!next) throw new Error('Unexpected expand click')
+      captures.push(next)
+      return 'clicked'
+    })
+    const engine = new XhsEngine(() => {}, () => null)
+    const win = { isDestroyed: () => false }
+    Object.assign(engine, {
+      openSlotWindow: async (_state: unknown, slot: object) => {
+        Object.assign(slot, { window: win, captures })
+        return win
+      },
+      executeScript: click,
+      delay: async () => {},
+      armIdle: () => {}
+    })
+    const adapter = new XhsAdapter(engine)
+    return { click, adapter }
+  }
+
+  it('expands one preview into three distinct replies and reuses the captured page', async () => {
+    const { adapter, click } = createThread(3, [
+      capture(commentId, 'preview', [{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    ])
+    const roots = await adapter.fetchComments('account', workId, { cursor: '0' })
+    expect(roots.items[0]?.replies).toBe(3)
+    expect(click).not.toHaveBeenCalled()
+    const options = { commentId, cursor: '0' }
+    const page = await adapter.fetchComments('account', workId, options)
+    expect(page.items.map((item) => item.id)).toEqual(['a', 'b', 'c'])
+    expect(page.nextCursor).toBeNull()
+    expect(await adapter.fetchComments('account', workId, options)).toEqual(page)
+    expect(click).toHaveBeenCalledTimes(1)
+  })
+
+  it('follows the reply cursor separately from the root list', async () => {
+    const { adapter, click } = createThread(3, [
+      capture(commentId, 'preview', [{ id: 'b' }], 'next'),
+      capture(commentId, 'next', [{ id: 'c' }])
+    ])
+    const first = await adapter.fetchComments('account', workId, { commentId, cursor: '0' })
+    expect(first.items.map((item) => item.id)).toEqual(['a', 'b'])
+    expect(first.nextCursor).toBe('next')
+    const second = await adapter.fetchComments('account', workId, { commentId, cursor: 'next' })
+    expect(second.items.map((item) => item.id)).toEqual(['c'])
+    expect(second.nextCursor).toBeNull()
+    expect(click).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns a complete preview immediately', async () => {
+    const { adapter, click } = createThread(1, [])
+    const page = await adapter.fetchComments('account', workId, { commentId, cursor: '0' })
+    expect(page.items.map((item) => item.id)).toEqual(['a'])
+    expect(page.nextCursor).toBeNull()
+    expect(click).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed reply request without replaying its error', async () => {
+    const failed = capture(commentId, 'preview', [])
+    failed.json.success = false
+    const { adapter, click } = createThread(3, [
+      failed,
+      capture(commentId, 'preview', [{ id: 'b' }, { id: 'c' }])
+    ])
+    const options = { commentId, cursor: '0' }
+    await expect(adapter.fetchComments('account', workId, options)).rejects.toMatchObject({
+      code: 'API_REJECTED'
+    })
+    const page = await adapter.fetchComments('account', workId, options)
+    expect(page.items.map((item) => item.id)).toEqual(['a', 'b', 'c'])
+    expect(click).toHaveBeenCalledTimes(2)
   })
 })
 

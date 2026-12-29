@@ -1,8 +1,14 @@
 import { BrowserWindow, session } from 'electron'
-import type { EngineState, EngineStatus } from '../../../shared/contracts'
+import type { CommentPage, EngineState, EngineStatus } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type { AttentionEvent } from '../types'
-import { findXhsSearchToken, parseXhsWriteResult, type XhsListSnapshot } from './parse'
+import {
+  findXhsSearchToken,
+  parseXhsCommentPage,
+  parseXhsCommentReplies,
+  parseXhsWriteResult,
+  type XhsListSnapshot
+} from './parse'
 import { CHROME_USER_AGENT } from '../user-agent'
 
 type Obj = Record<string, any>
@@ -321,6 +327,25 @@ const scrollScript = (
 
 const PROFILE_SCROLL_SCRIPT = scrollScript(false)
 const COMMENT_SCROLL_SCRIPT = scrollScript(true)
+const COMMENT_ENDPOINT = '/api/sns/web/v2/comment/page'
+const REPLY_ENDPOINT = '/api/sns/web/v2/comment/sub/page'
+
+const expandRepliesScript = (commentId: string) => `(() => {
+  const root = document.getElementById('comment-' + ${JSON.stringify(commentId)});
+  const thread = root?.closest('.parent-comment');
+  if (!thread) return 'missing';
+  const button = thread.querySelector('.show-more');
+  if (!button) return 'waiting';
+  button.click();
+  return 'clicked';
+})()`
+
+function commentCaptureMatches(capture: CapturedResponse, workId: string, commentId?: string): boolean {
+  if (capture.path !== (commentId ? REPLY_ENDPOINT : COMMENT_ENDPOINT)) return false
+  const params = new URL(capture.url).searchParams
+  if ((params.get('note_id') ?? params.get('noteId')) !== workId) return false
+  return !commentId || (params.get('root_comment_id') ?? params.get('rootCommentId')) === commentId
+}
 
 const validPath = (path: string): string => {
   const normalized = path.replace(/\/+$/, '')
@@ -562,10 +587,12 @@ export class XhsEngine {
     const info = slot.pending.get(requestId)
     if (!info) return
     slot.pending.delete(requestId)
+    const generation = slot.generation
     void win.webContents.debugger
       .sendCommand('Network.getResponseBody', { requestId })
       .then((result: any) => {
-        if (slot.window !== win || this.states.get(state.accountId) !== state) return
+        if (slot.window !== win || slot.generation !== generation || this.states.get(state.accountId) !== state)
+          return
         const body = result?.base64Encoded
           ? Buffer.from(String(result.body ?? ''), 'base64').toString('utf8')
           : String(result?.body ?? '')
@@ -1201,33 +1228,117 @@ export class XhsEngine {
     workId: string,
     xsecToken: string | null,
     cursor: string,
-    xsecSource = 'pc_liked'
-  ): Promise<{ json: unknown | null; terminal: boolean; anchor: string }> {
+    xsecSource = 'pc_liked',
+    commentId?: string
+  ): Promise<CommentPage> {
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
       this.beginRequest(state)
       try {
-        const endpoint = '/api/sns/web/v2/comment/page'
+        this.disarmIdle(state)
         const query = xsecToken
           ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=${encodeURIComponent(xsecSource)}`
           : ''
         const target = `${XHS_ORIGIN}/explore/${encodeURIComponent(workId)}${query}`
         const win = await this.openSlotWindow(state, state.main, target)
+        if (commentId)
+          return await this.readReplies(state, win, workId, commentId, cursor)
         const anchor = cursor === '0' ? '' : cursor
         const result = await this.waitForCapture(
           state,
           state.main,
           win,
-          endpoint,
+          COMMENT_ENDPOINT,
           anchor,
           COMMENT_SCROLL_SCRIPT,
-          60_000
+          60_000,
+          workId
         )
-        return { ...result, anchor }
+        if (result.terminal) return { items: [], nextCursor: null }
+        return parseXhsCommentPage(result.json, workId, cursor)
       } finally {
         this.endRequest(state)
       }
     })
+  }
+
+  private async readReplies(
+    state: AccountEngine,
+    win: BrowserWindow,
+    workId: string,
+    commentId: string,
+    cursor: string
+  ): Promise<CommentPage> {
+    const slot = state.main
+    const generation = slot.generation
+    const deadline = Date.now() + 25_000
+    const script = expandRepliesScript(commentId)
+    let preview: CommentPage | null = null
+    let anchor = ''
+    let lastScroll = 0
+    let clicked = false
+    const seen = new Set<string>()
+    while (Date.now() < deadline) {
+      this.checkCancelled(state)
+      if (slot.window !== win || slot.generation !== generation)
+        throw new AppError('CANCELLED', '小红书页面已切换，请重新加载回复。')
+
+      // The window may have been reopened since the parent comment was read.
+      if (!preview) {
+        for (const capture of slot.captures) {
+          if (!commentCaptureMatches(capture, workId)) continue
+          preview = parseXhsCommentReplies(capture.json, workId, commentId)
+          if (preview) break
+        }
+        if (!preview) {
+          if (Date.now() - lastScroll >= 800) {
+            await this.executeScript(win, COMMENT_SCROLL_SCRIPT)
+            lastScroll = Date.now()
+          }
+          await this.delay(state, 200)
+          continue
+        }
+        if (preview.nextCursor === null) return preview
+        anchor = preview.nextCursor
+      }
+
+      // Follow the page's own cursor chain, including any pages already expanded.
+      const found = slot.captures.find(
+        (item) => item.cursor === anchor && commentCaptureMatches(item, workId, commentId)
+      )
+      if (found) {
+        let page: CommentPage
+        try {
+          page = parseXhsCommentPage(found.json, workId, anchor, commentId)
+          seen.add(anchor)
+          if (page.nextCursor && seen.has(page.nextCursor))
+            throw new AppError('CURSOR_STALLED', '小红书回复分页没有推进，请重试。')
+        } catch (error) {
+          slot.captures.splice(slot.captures.indexOf(found), 1)
+          throw error
+        }
+        if (cursor === '0') {
+          const items = new Map(preview.items.map((item) => [item.id, item]))
+          for (const item of page.items) items.set(item.id, item)
+          return { items: [...items.values()], nextCursor: page.nextCursor }
+        }
+        if (anchor === cursor) return page
+        if (!page.nextCursor)
+          throw new AppError('CURSOR_STALLED', '小红书回复列表已变化，请重新打开评论。')
+        anchor = page.nextCursor
+        clicked = false
+        continue
+      }
+      if (!clicked) clicked = (await this.executeScript<string>(win, script)) === 'clicked'
+      await this.delay(state, 150)
+    }
+    const page = await this.pageState(state.accountId)
+    if (page.captcha)
+      throw new AppError('VERIFICATION_REQUIRED', '小红书要求人工验证，请打开小红书窗口完成后重试。')
+    const identity = await this.executeJson<Obj>(win, IDENTITY_SCRIPT)
+    if (identity?.loggedIn === false)
+      throw new AppError('AUTH_REQUIRED', '请登录小红书后再查看回复。')
+    throw new AppError('TIMEOUT', '小红书未加载更多回复，请稍后重试。')
   }
 
   searchNoteToken(accountId: string, keyword: string, workId: string): Promise<string | null> {
@@ -1428,12 +1539,15 @@ export class XhsEngine {
     endpoint: string,
     anchor: string,
     scroll: string,
-    timeoutMs: number
+    timeoutMs: number,
+    workId?: string
   ): Promise<{ json: unknown | null; terminal: boolean }> {
     const deadline = Date.now() + timeoutMs
+    const relevant = (capture: CapturedResponse) =>
+      workId ? commentCaptureMatches(capture, workId) : capture.path === endpoint
     const matches = (capture: CapturedResponse) =>
-      capture.path === endpoint && (anchor === '' || capture.cursor === anchor)
-    const listFor = () => slot.captures.filter((capture) => capture.path === endpoint)
+      relevant(capture) && (anchor === '' || capture.cursor === anchor)
+    const listFor = () => slot.captures.filter(relevant)
 
     const initialDeadline = Math.min(deadline, Date.now() + 25_000)
     while (Date.now() < initialDeadline) {
