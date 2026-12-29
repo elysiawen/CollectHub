@@ -310,7 +310,8 @@ export interface WorkComment {
   attachments: CommentMediaSource[][]
   publishedAt: number | null
   likes: number
-  replies: number
+  /** null means the platform confirms replies exist without providing a count. */
+  replies: number | null
 }
 export interface CommentPage {
   items: WorkComment[]

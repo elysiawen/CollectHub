@@ -300,8 +300,9 @@ export class PixivAdapter implements PlatformAdapter {
     options: { commentId?: string; cursor: string }
   ): Promise<CommentPage> {
     if (options.commentId) {
-      const page = options.cursor === '0' ? 0 : Number(options.cursor)
-      if (!Number.isInteger(page) || page < 0 || page > 100_000)
+      // The player starts at cursor '0', but Pixiv numbers reply pages from 1.
+      const page = options.cursor === '0' ? 1 : Number(options.cursor)
+      if (!Number.isInteger(page) || page < 1 || page > 100_000)
         throw new AppError('INVALID_RESPONSE', 'Pixiv 评论分页游标无效。')
       const json = await this.json(
         accountId,

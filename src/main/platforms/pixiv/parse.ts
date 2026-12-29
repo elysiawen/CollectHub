@@ -61,13 +61,40 @@ export function normalizePixivUrl(value: unknown): string | null {
   }
 }
 
+export function parsePixivAjaxResponse(status: number, url: string, bodyText: string): unknown {
+  const loginRedirect = /^https:\/\/(?:accounts\.|www\.)?pixiv\.net\/login(?:[/?#]|$)/i.test(url)
+  if (status === 401 || loginRedirect)
+    throw new AppError('AUTH_REQUIRED', 'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。')
+  if (status === 429)
+    throw new AppError('UPSTREAM_RISK_CONTROL', 'Pixiv 请求过于频繁，请稍后重试。')
+  if (status >= 500)
+    throw new AppError('NETWORK_ERROR', 'Pixiv 服务暂时无法访问，请稍后重试。')
+
+  let json: unknown
+  try {
+    json = JSON.parse(bodyText)
+  } catch {
+    if (/challenge|captcha/i.test(url) || /challenge|captcha/i.test(bodyText.slice(0, 4000)))
+      throw new AppError(
+        'VERIFICATION_REQUIRED',
+        'Pixiv 要求人工验证，请打开 Pixiv 窗口完成后继续。'
+      )
+  }
+  if (status >= 400) {
+    if (object(json).error === true) parsePixivEnvelope(json)
+    throw new AppError('API_REJECTED', `Pixiv 请求失败（HTTP ${status}），请稍后重试。`)
+  }
+  if (json == null) throw new AppError('INVALID_RESPONSE', 'Pixiv 接口没有返回有效数据。')
+  return json
+}
+
 export function parsePixivEnvelope(json: unknown): Obj {
   if (!json || typeof json !== 'object' || Array.isArray(json))
     throw new AppError('INVALID_RESPONSE', 'Pixiv 接口没有返回有效数据。')
   const root = json as Obj
   if (root.error === true) {
     const message = text(root.message)
-    if (/未登录|ログイン|login|unauthorized|401|403/i.test(message))
+    if (/未登录|请(?:先|重新)?登录|登录(?:状态)?已失效|ログイン|\blog ?in\b|unauthorized|\b401\b/i.test(message))
       throw new AppError(
         'AUTH_REQUIRED',
         'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。',
@@ -85,13 +112,9 @@ export function parsePixivEnvelope(json: unknown): Obj {
         'Pixiv 暂时限制了当前接口的读取，请稍后重试。',
         'envelope.risk'
       )
-    if (/不正确|不正な|invalid request|无法找到您请求的页面/i.test(message))
-      throw new AppError(
-        'AUTH_REQUIRED',
-        'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。',
-        'envelope.auth_message'
-      )
-    if (/見つかりません|見つからない|not found|不存在|削除|已删除|非表示/i.test(message))
+    if (/不正确|不正な|invalid request/i.test(message))
+      throw new AppError('API_REJECTED', 'Pixiv 拒绝了这次请求，请稍后重试。', 'envelope.invalid_request')
+    if (/見つかりません|見つからない|not found|无法找到您请求的页面|不存在|削除|已删除|非表示/i.test(message))
       throw new AppError('WORK_UNAVAILABLE', 'Pixiv 作品不存在或已不可访问。')
     throw new AppError('API_REJECTED', 'Pixiv 拒绝了这次请求，请检查登录状态或稍后重试。')
   }
@@ -691,8 +714,7 @@ function parseCommentRows(
     const author =
       text(row.userName ?? user.name ?? row.pixivId ?? user.account).trim() || 'Pixiv 用户'
     const avatarUrl = normalizePixivUrl(row.img ?? row.profileImageUrl ?? user.profileImageUrl ?? user.avatar)
-    const hasReplies = row.hasReplies === true
-    const replyCountRaw = count(row.replyCount ?? row.repliesCount ?? row.totalReplies)
+    const replyCount = count(row.replyCount ?? row.repliesCount ?? row.totalReplies)
     if (workId && row.illustId != null && String(row.illustId) !== workId) continue
     items.push({
       id: cid.slice(0, 64),
@@ -702,7 +724,7 @@ function parseCommentRows(
       attachments: [],
       publishedAt: parsePixivDate(row.commentDate ?? row.date ?? row.createDate) || null,
       likes: count(row.likeCount ?? row.likes),
-      replies: hasReplies ? Math.max(1, replyCountRaw) : 0
+      replies: replyCount || (row.hasReplies === true ? null : 0)
     })
   }
   return items
@@ -726,6 +748,6 @@ export function parsePixivCommentReplies(json: unknown, page: number): CommentPa
   const body = parsePixivEnvelope(json)
   const rows = Array.isArray(body.comments) ? body.comments : []
   const items = parseCommentRows(rows, null)
-  const hasNext = body.hasNext === true
+  const hasNext = body.hasNext === true && rows.length > 0
   return { items, nextCursor: hasNext ? String(page + 1) : null }
 }

@@ -165,7 +165,6 @@ interface ReplyState {
   open: boolean
   items: WorkComment[]
   cursor: string | null
-  hasMore: boolean
   loading: boolean
   error: string | null
 }
@@ -177,6 +176,7 @@ function CommentItem(props: {
   onLoadMoreReplies: () => void
 }) {
   const { comment, replies } = props
+  const replyLabel = comment.replies === null ? '查看回复' : `查看 ${comment.replies} 条回复`
   const images = comment.attachments
     .flat()
     .filter((source) => source.type === 'image')
@@ -201,9 +201,9 @@ function CommentItem(props: {
         <div className="comment-meta">
           <span>{formatRelativeTime(comment.publishedAt)}</span>
           {comment.likes > 0 ? <span className="comment-likes"><Heart size={12} /> {formatNumber(comment.likes)}</span> : null}
-          {comment.replies > 0 ? (
+          {comment.replies !== 0 ? (
             <button className="link-btn" onClick={props.onToggleReplies}>
-              {replies?.open ? '收起回复' : `查看 ${comment.replies} 条回复`}
+              {replies?.open ? '收起回复' : replyLabel}
             </button>
           ) : null}
         </div>
@@ -232,9 +232,9 @@ function CommentItem(props: {
               </div>
             ) : null}
             {replies.error ? <div className="comment-meta">{replies.error}</div> : null}
-            {replies.hasMore && !replies.loading ? (
+            {replies.cursor && !replies.loading ? (
               <button className="link-btn" onClick={props.onLoadMoreReplies}>
-                加载更多回复
+                {replies.error ? '重试' : '加载更多回复'}
               </button>
             ) : null}
             {!replies.loading && !replies.items.length && !replies.error ? (
@@ -293,8 +293,7 @@ function CommentsPanel(props: { accountId: string; workId: string }) {
       [commentId]: {
         open: true,
         items: previous[commentId]?.items ?? [],
-        cursor: previous[commentId]?.cursor ?? null,
-        hasMore: previous[commentId]?.hasMore ?? true,
+        cursor: nextCursor,
         loading: true,
         error: null
       }
@@ -303,15 +302,14 @@ function CommentsPanel(props: { accountId: string; workId: string }) {
       const page = await call('comments', { accountId, workId, commentId, cursor: nextCursor })
       setReplies((previous) => {
         const current = previous[commentId]
-        const existing = current?.items ?? []
-        const ids = new Set(existing.map((reply) => reply.id))
+        if (!current) return previous
+        const ids = new Set(current.items.map((reply) => reply.id))
         return {
           ...previous,
           [commentId]: {
-            open: true,
-            items: [...existing, ...page.items.filter((reply) => !ids.has(reply.id))],
+            ...current,
+            items: [...current.items, ...page.items.filter((reply) => !ids.has(reply.id))],
             cursor: page.nextCursor,
-            hasMore: !!page.nextCursor,
             loading: false,
             error: null
           }
@@ -320,13 +318,11 @@ function CommentsPanel(props: { accountId: string; workId: string }) {
     } catch (err) {
       setReplies((previous) => {
         const current = previous[commentId]
+        if (!current) return previous
         return {
           ...previous,
           [commentId]: {
-            open: true,
-            items: current?.items ?? [],
-            cursor: current?.cursor ?? null,
-            hasMore: false,
+            ...current,
             loading: false,
             error: errorMessage(err, '回复加载失败。')
           }
@@ -336,16 +332,15 @@ function CommentsPanel(props: { accountId: string; workId: string }) {
   }
 
   const toggleReplies = (commentId: string) => {
-    const current = replies[commentId]
-    if (current?.open) {
-      setReplies((previous) => ({ ...previous, [commentId]: { ...current, open: false } }))
+    if (!replies[commentId]) {
+      void fetchReplies(commentId, '0')
       return
     }
-    if (current && current.items.length) {
-      setReplies((previous) => ({ ...previous, [commentId]: { ...current, open: true } }))
-      return
-    }
-    void fetchReplies(commentId, '0')
+    setReplies((previous) => {
+      const current = previous[commentId]
+      if (!current) return previous
+      return { ...previous, [commentId]: { ...current, open: !current.open } }
+    })
   }
 
   return (
@@ -1562,7 +1557,7 @@ export function Player(props: {
             </button>
           </div>
           <CommentsPanel
-            key={`${track.platform}:${track.workId}`}
+            key={`${track.platform}:${track.accountId}:${track.workId}`}
             accountId={track.accountId}
             workId={track.workId}
           />

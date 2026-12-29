@@ -9,6 +9,7 @@ import {
   encodePixivCursor,
   encodePixivTagFolderId,
   normalizePixivUrl,
+  parsePixivAjaxResponse,
   parsePixivBookmarkTags,
   parsePixivBookmarksPage,
   parsePixivCommentReplies,
@@ -356,7 +357,7 @@ describe('pixiv parse', () => {
       text: '很好看',
       author: 'まゆ',
       likes: 0,
-      replies: 1
+      replies: null
     })
     expect(root.items[0]?.publishedAt).toBe(1714532400)
     expect(root.nextCursor).toBe('20')
@@ -370,10 +371,76 @@ describe('pixiv parse', () => {
           hasNext: false
         }
       },
-      0
+      1
     )
     expect(replies.items).toHaveLength(1)
     expect(replies.nextCursor).toBeNull()
+  })
+})
+
+describe('PixivAdapter comment replies', () => {
+  it('stops paging when Pixiv returns an empty reply list', () => {
+    const json = { error: false, body: { comments: [], hasNext: true } }
+    expect(parsePixivCommentReplies(json, 2)).toEqual({ items: [], nextCursor: null })
+  })
+
+  it('starts replies at page one and follows the returned cursor', async () => {
+    const paths: string[] = []
+    const engine = {
+      fetchAjax: async (_accountId: string, path: string) => {
+        paths.push(path)
+        const body = {
+          comments: [{ id: String(paths.length), comment: '回复' }],
+          hasNext: paths.length === 1
+        }
+        return { status: 200, url: '', json: { error: false, body }, text: '' }
+      }
+    } as unknown as ConstructorParameters<typeof PixivAdapter>[0]
+    const adapter = new PixivAdapter(engine)
+    const commentId = '241121846'
+    const first = await adapter.fetchComments('account', '123456', { commentId, cursor: '0' })
+    expect(first.nextCursor).toBe('2')
+    const second = await adapter.fetchComments('account', '123456', {
+      commentId,
+      cursor: first.nextCursor!
+    })
+    expect(second.nextCursor).toBeNull()
+    expect(paths).toEqual([
+      '/ajax/illusts/comments/replies?comment_id=241121846&page=1&lang=zh',
+      '/ajax/illusts/comments/replies?comment_id=241121846&page=2&lang=zh'
+    ])
+  })
+
+  it.each([
+    ['不正确的请求。', 'API_REJECTED'],
+    ['无法找到您请求的页面。', 'WORK_UNAVAILABLE'],
+    ['403 Forbidden', 'API_REJECTED'],
+    ['请先登录', 'AUTH_REQUIRED'],
+    ['未登录', 'AUTH_REQUIRED']
+  ])('classifies Pixiv reply errors for %s', (message, code) => {
+    expect(() => parsePixivCommentReplies({ error: true, message, body: [] }, 1)).toThrow(
+      expect.objectContaining({ code })
+    )
+  })
+})
+
+describe('Pixiv AJAX errors', () => {
+  it.each([
+    [429, 'Too Many Requests', 'UPSTREAM_RISK_CONTROL'],
+    [404, 'Not Found', 'API_REJECTED'],
+    [403, 'Forbidden', 'API_REJECTED'],
+    [403, '<html>captcha</html>', 'VERIFICATION_REQUIRED'],
+    [403, JSON.stringify({ error: true, message: '未登录' }), 'AUTH_REQUIRED'],
+    [401, 'Unauthorized', 'AUTH_REQUIRED'],
+    [200, '<html>error</html>', 'INVALID_RESPONSE']
+  ] as const)('classifies HTTP %i with %s', (status, body, code) => {
+    expect(() => parsePixivAjaxResponse(status, 'https://www.pixiv.net/ajax/illusts/comments/replies', body))
+      .toThrow(expect.objectContaining({ code }))
+  })
+
+  it('recognizes redirects to the Pixiv login page', () => {
+    expect(() => parsePixivAjaxResponse(200, 'https://accounts.pixiv.net/login?lang=zh', '<html>'))
+      .toThrow(expect.objectContaining({ code: 'AUTH_REQUIRED' }))
   })
 })
 

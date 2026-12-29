@@ -3,6 +3,7 @@ import type { EngineState, EngineStatus } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import type { AttentionEvent } from '../types'
 import { CHROME_USER_AGENT } from '../user-agent'
+import { parsePixivAjaxResponse } from './parse'
 
 type Obj = Record<string, any>
 
@@ -628,24 +629,7 @@ export class PixivEngine {
       throw new AppError('AUTH_REQUIRED', 'Pixiv 页面缺少写操作校验信息，请刷新 Pixiv 窗口后重试。')
     if (status === 0)
       throw new AppError('NETWORK_ERROR', '无法连接 Pixiv，请检查网络或代理后重试。')
-    if (status === 401 || status === 403)
-      throw new AppError('AUTH_REQUIRED', 'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。')
-    if (status >= 500)
-      throw new AppError('NETWORK_ERROR', 'Pixiv 服务暂时无法访问，请稍后重试。')
-    let json: unknown | null = null
-    try {
-      json = JSON.parse(bodyText)
-    } catch {
-      json = null
-    }
-    if (json === null && path.startsWith('/ajax/')) {
-      if (/challenge|captcha/i.test(url) || /challenge|captcha/i.test(bodyText.slice(0, 4000)))
-        throw new AppError(
-          'VERIFICATION_REQUIRED',
-          'Pixiv 要求人工验证，请打开 Pixiv 窗口完成后继续。'
-        )
-      throw new AppError('AUTH_REQUIRED', 'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。')
-    }
+    const json = parsePixivAjaxResponse(status, url, bodyText)
     return { status, url, json, text: bodyText }
   }
 
