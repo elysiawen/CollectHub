@@ -6,6 +6,8 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   commands,
   platformLabel,
+  type AuthorProfile,
+  type AuthorTarget,
   type Command,
   type Diagnostics,
   type PlayerQueueEntry,
@@ -55,6 +57,8 @@ export class Application {
   private libraryRevision = 0
   private changeTimer: ReturnType<typeof setTimeout> | null = null
   private changePending = false
+  private readonly authorProfiles = new Map<string, { at: number; profile: AuthorProfile }>()
+  private readonly authorProfilePending = new Map<string, Promise<AuthorProfile>>()
   private readonly playerSessions = new Map<
     string,
     { entries: PlayerQueueEntry[]; startIndex: number }
@@ -67,6 +71,7 @@ export class Application {
       broadcastChanged: () => void
       parent: () => BrowserWindow | null
       openPlayerWindow: (sessionId: string) => void
+      openAuthorWindow: (target: AuthorTarget) => void
     }
   ) {
     const douyinEngine = new DouyinEngine(
@@ -322,6 +327,57 @@ export class Application {
     }
   }
 
+  private async loadAuthorProfile(
+    input: {
+      platform: string
+      authorId: string
+      authorSecUid: string | null
+      authorName: string
+      workId: string | null
+      accountId: string | null
+    },
+    key: string
+  ): Promise<AuthorProfile> {
+    const profile: AuthorProfile = {
+      platform: input.platform,
+      authorId: input.authorId,
+      nickname: input.authorName,
+      avatarUrl: null,
+      bannerUrl: null,
+      signature: null,
+      followerCount: null,
+      followingCount: null,
+      likeCount: null,
+      workCount: null,
+      location: null,
+      verified: null
+    }
+    let ok = false
+    if (input.accountId && (input.authorId || input.workId)) {
+      try {
+        const remote = await this.router.fetchAuthorProfile(input.accountId, input.authorId, {
+          secUid: input.authorSecUid,
+          workId: input.workId
+        })
+        profile.nickname = remote.nickname || profile.nickname
+        profile.avatarUrl = remote.avatarUrl
+        profile.bannerUrl = remote.bannerUrl
+        profile.signature = remote.signature
+        profile.followerCount = remote.followerCount
+        profile.followingCount = remote.followingCount
+        profile.likeCount = remote.likeCount
+        profile.workCount = remote.workCount
+        profile.location = remote.location
+        profile.verified = remote.verified
+        ok = true
+      } catch {
+        /* 作者资料获取失败时回退到作品里已有的基础信息 */
+      }
+    }
+    if (ok) this.authorProfiles.set(key, { at: Date.now(), profile })
+    return profile
+  }
+
   async invoke(command: string, rawInput: unknown): Promise<unknown> {
     const schema = commands[command as Command]
     if (!schema) throw new AppError('INVALID_COMMAND', '不支持的指令。')
@@ -438,6 +494,25 @@ export class Application {
         if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录该账号后再打开内置浏览器。')
         openAccountBrowserWindow(account)
         return null
+      }
+      case 'openAuthor': {
+        if (input.accountId) await db.call('account', { accountId: input.accountId })
+        if (!input.authorId && !input.author)
+          throw new AppError('INVALID_INPUT', '缺少作者信息，无法打开作者主页。')
+        this.deps.openAuthorWindow(input)
+        return null
+      }
+      case 'authorProfile': {
+        const key = `${input.platform}:${input.authorId}:${input.authorSecUid ?? ''}:${input.accountId ?? ''}`
+        const cached = this.authorProfiles.get(key)
+        if (cached && Date.now() - cached.at < 10 * 60_000) return cached.profile
+        const pending = this.authorProfilePending.get(key)
+        if (pending) return pending
+        const task = this.loadAuthorProfile(input, key).finally(() => {
+          if (this.authorProfilePending.get(key) === task) this.authorProfilePending.delete(key)
+        })
+        this.authorProfilePending.set(key, task)
+        return task
       }
 
       case 'query': {

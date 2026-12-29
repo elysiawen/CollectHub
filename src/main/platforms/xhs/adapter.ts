@@ -3,6 +3,7 @@ import type { CommentPage, EngineState, MediaDetail, WorkComment } from '../../.
 import { AppError } from '../../errors'
 import type {
   AttentionEvent,
+  AuthorProfileResult,
   DownloadPlan,
   FavoritesPageResult,
   FoldersPageResult,
@@ -14,6 +15,7 @@ import { XhsEngine } from './engine'
 import {
   buildXhsDownloadPlan,
   buildXhsMedia,
+  parseXhsAuthorProfile,
   parseXhsCommentPage,
   parseXhsCommentReplies,
   parseXhsIdentity,
@@ -85,6 +87,16 @@ export class XhsAdapter implements PlatformAdapter {
   async fetchIdentity(accountId: string): Promise<PlatformIdentity> {
     const raw = await this.engine.readIdentity(accountId)
     return parseXhsIdentity(raw)
+  }
+
+  async fetchAuthorProfile(accountId: string, authorId: string): Promise<AuthorProfileResult> {
+    const userId = authorId.trim()
+    if (!userId)
+      throw new AppError('INVALID_INPUT', '缺少作者标识，无法获取小红书作者资料。')
+    const raw = await this.engine.readAuthorProfile(accountId, userId)
+    if (!raw)
+      throw new AppError('TIMEOUT', '小红书作者主页加载超时，请稍后重试。')
+    return parseXhsAuthorProfile(raw)
   }
 
   private async tokenFor(workId: string): Promise<string | null> {

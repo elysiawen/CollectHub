@@ -1,5 +1,6 @@
 export type Operation =
   | 'self'
+  | 'profile'
   | 'likes'
   | 'detail'
   | 'favorites'
@@ -22,6 +23,7 @@ export interface PageRequest {
 async function requestInPage(request: PageRequest) {
   const paths: Record<string, string> = {
     self: '/aweme/v1/web/user/profile/self/',
+    profile: '/aweme/v1/web/user/profile/other/',
     likes: '/aweme/v1/web/aweme/favorite/',
     detail: '/aweme/v1/web/aweme/detail/',
     comments: '/aweme/v1/web/comment/list/',
@@ -95,7 +97,12 @@ async function requestInPage(request: PageRequest) {
   try {
     // Match the original page-SDK request: use only the current page's token,
     // never a fabricated or persisted signing value.
-    if (request.operation === 'likes' || collection || commentRead) {
+    if (
+      request.operation === 'likes' ||
+      request.operation === 'profile' ||
+      collection ||
+      commentRead
+    ) {
       try {
         const token = document.cookie.match(/(?:^|;\s*)msToken=([^;]+)/)?.[1]
         if (token) {

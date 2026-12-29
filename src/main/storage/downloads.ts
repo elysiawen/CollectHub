@@ -718,7 +718,10 @@ export class DownloadStore {
       const like = `%${escapeLike(input.search.trim())}%`
       params.push(like, like)
     }
-    if (input.author) {
+    if (input.authorId) {
+      clauses.push('d.authorId=?')
+      params.push(input.authorId)
+    } else if (input.author) {
       clauses.push('d.author=?')
       params.push(input.author)
     }
@@ -765,7 +768,10 @@ export class DownloadStore {
       const like = `%${escapeLike(input.search.trim())}%`
       yearParams.push(like, like)
     }
-    if (input.author) {
+    if (input.authorId) {
+      yearClauses.push('d.authorId=?')
+      yearParams.push(input.authorId)
+    } else if (input.author) {
       yearClauses.push('d.author=?')
       yearParams.push(input.author)
     }

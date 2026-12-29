@@ -605,6 +605,67 @@ describe('Store favorites and folders', () => {
   })
 })
 
+describe('Store author scope', () => {
+  it('filters collected works by account and supports all accounts', () => {
+    const store = createStore()
+    const accountId = setupAccount(store)
+    const otherAccountId = setupAccount(store, 'MS4wLjABAAAA_otheruser')
+    const taskA = randomUUID()
+    const taskB = randomUUID()
+
+    store.call('collectionCreate', { accountId, id: taskA, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId,
+      taskId: taskA,
+      remoteId: REMOTE_ID,
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('601', '甲号喜欢', 1700001000)],
+      cursor: '0',
+      hasMore: false
+    })
+    store.call('collectionCreate', { accountId: otherAccountId, id: taskB, mode: 'full' })
+    store.call('saveCollectionPage', {
+      accountId: otherAccountId,
+      taskId: taskB,
+      remoteId: 'MS4wLjABAAAA_otheruser',
+      checkpointCursor: '0',
+      requestCursor: '0',
+      traversedCursors: ['0'],
+      items: [makeWork('602', '乙号喜欢', 1700002000)],
+      cursor: '0',
+      hasMore: false
+    })
+
+    const onlyA = store.call(
+      'query',
+      queryInput({ scope: 'author', platform: 'douyin', authorId: '999900001111', accountId })
+    ) as LibraryPage
+    expect(onlyA.items.map((work) => work.id)).toEqual(['601'])
+    expect(onlyA.total).toBe(1)
+
+    const all = store.call(
+      'query',
+      queryInput({ scope: 'author', platform: 'douyin', authorId: '999900001111' })
+    ) as LibraryPage
+    expect(all.items.map((work) => work.id)).toEqual(['602', '601'])
+    expect(all.total).toBe(2)
+    expect(all.years).toContain(2023)
+
+    const other = store.call(
+      'query',
+      queryInput({
+        scope: 'author',
+        platform: 'douyin',
+        authorId: '999900001111',
+        accountId: otherAccountId
+      })
+    ) as LibraryPage
+    expect(other.items.map((work) => work.id)).toEqual(['602'])
+  })
+})
+
 describe('Store interaction removals', () => {
   it('removes one like only from the selected account and keeps favorites intact', () => {
     const store = createStore()

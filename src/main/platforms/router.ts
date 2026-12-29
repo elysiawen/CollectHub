@@ -3,6 +3,7 @@ import type { CommentPage, EngineState, MediaDetail } from '../../shared/contrac
 import { AppError } from '../errors'
 import type {
   AttentionEvent,
+  AuthorProfileResult,
   DownloadPlan,
   FavoritesPageResult,
   FoldersPageResult,
@@ -114,6 +115,17 @@ export class PlatformRouter implements PlatformAdapter {
 
   fetchIdentity(accountId: string): Promise<PlatformIdentity> {
     return this.adapterFor(accountId).fetchIdentity(accountId)
+  }
+
+  fetchAuthorProfile(
+    accountId: string,
+    authorId: string,
+    options: { secUid?: string | null; workId?: string | null }
+  ): Promise<AuthorProfileResult> {
+    const adapter = this.adapterFor(accountId)
+    if (!adapter.fetchAuthorProfile)
+      throw new AppError('INVALID_COMMAND', '当前平台暂不支持获取作者资料。')
+    return adapter.fetchAuthorProfile(accountId, authorId, options)
   }
 
   fetchLikesPage(accountId: string, remoteId: string, cursor: string): Promise<LikesPageResult> {

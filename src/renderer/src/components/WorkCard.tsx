@@ -8,6 +8,7 @@ export function WorkCard(props: {
   selecting?: boolean
   onToggle: () => void
   onOpen: () => void
+  onAuthorClick?: (work: Work) => void
   onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
 }) {
   const { work } = props
@@ -24,6 +25,7 @@ export function WorkCard(props: {
       selecting={props.selecting}
       onToggle={props.onToggle}
       onOpen={props.onOpen}
+      onAuthorClick={props.onAuthorClick ? () => props.onAuthorClick?.(work) : undefined}
       onContextMenu={props.onContextMenu}
       tags={work.downloaded ? <span className="tag ok">已下载</span> : null}
     />

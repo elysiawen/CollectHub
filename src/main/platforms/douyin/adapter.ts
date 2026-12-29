@@ -5,6 +5,7 @@ import { AppError } from '../../errors'
 import { probeUrl } from '../../download/http'
 import type {
   AttentionEvent,
+  AuthorProfileResult,
   DownloadPlan,
   DownloadPlanMeta,
   FavoritesPageResult,
@@ -16,6 +17,8 @@ import type {
 } from '../types'
 import { DouyinEngine } from './engine'
 import {
+  mergeAuthorProfiles,
+  parseAuthorProfile,
   parseCommentPage,
   parseFavoriteFolders,
   parseFavoritesPage,
@@ -102,6 +105,48 @@ export class DouyinAdapter implements PlatformAdapter {
   async fetchIdentity(accountId: string): Promise<PlatformIdentity> {
     const data = await this.engine.request(accountId, 'self')
     return parseIdentity(data)
+  }
+
+  async fetchAuthorProfile(
+    accountId: string,
+    _authorId: string,
+    options: { secUid?: string | null; workId?: string | null } = {}
+  ): Promise<AuthorProfileResult> {
+    const secUid = options.secUid?.trim() ?? ''
+    const workId = options.workId?.trim() ?? ''
+    let profile: AuthorProfileResult | null = null
+    let lastError: unknown = null
+    if (secUid) {
+      try {
+        const data = await this.engine.request(accountId, 'profile', {
+          sec_user_id: secUid,
+          publish_video_strategy_type: '2',
+          pc_client_type: '1',
+          source: 'channel_pc_web',
+          personal_center_strategy: '1',
+          profile_other_record_enable: '1',
+          land_to: '1'
+        })
+        profile = parseAuthorProfile(data)
+      } catch (error) {
+        lastError = error
+      }
+    }
+    if ((!profile || !profile.bannerUrl || !profile.avatarUrl) && /^\d{1,30}$/.test(workId)) {
+      try {
+        const data = await this.engine.request(accountId, 'detail', {
+          aweme_id: workId,
+          publish_video_strategy_type: '2',
+          pc_client_type: '1'
+        })
+        profile = mergeAuthorProfiles(profile, parseAuthorProfile(data))
+      } catch (error) {
+        if (!profile) lastError = error
+      }
+    }
+    if (profile) return profile
+    if (lastError instanceof AppError) throw lastError
+    throw new AppError('INVALID_INPUT', '缺少作者主页标识，无法获取抖音作者资料。')
   }
 
   async fetchLikesPage(accountId: string, remoteId: string, cursor: string): Promise<LikesPageResult> {

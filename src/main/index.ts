@@ -13,6 +13,7 @@ import {
   WINDOW_CONTROL,
   WINDOW_STATE
 } from '../shared/channels'
+import type { AuthorTarget } from '../shared/contracts'
 import { Database } from './storage/client'
 import { Application } from './application'
 import { AppError, publicError } from './errors'
@@ -238,7 +239,11 @@ function registerProtocol(db: Database): void {
 }
 
 function broadcastChanged(): void {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(CHANGED)
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) continue
+    if (!isTrustedFrame(win.webContents.getURL())) continue
+    win.webContents.send(CHANGED)
+  }
 }
 
 function attachWindowState(win: BrowserWindow): void {
@@ -512,6 +517,65 @@ function createPlayerWindow(sessionId: string): BrowserWindow {
   return win
 }
 
+function createAuthorWindow(target: AuthorTarget): BrowserWindow {
+  const state = restoreWindowState('author', {
+    width: 1180,
+    height: 860,
+    minWidth: 900,
+    minHeight: 600
+  })
+  const win = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    ...(state.x !== undefined && state.y !== undefined ? { x: state.x, y: state.y } : {}),
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    frame: false,
+    title: 'CollectHub 作者主页',
+    ...windowIconOption(),
+    backgroundColor: '#f5f4f9',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false
+    }
+  })
+  trackWindowState(win, 'author')
+  win.once('ready-to-show', () => {
+    if (state.maximized) win.maximize()
+    win.show()
+  })
+  attachWindowState(win)
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isTrustedFrame(url)) {
+      event.preventDefault()
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    }
+  })
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const query = new URLSearchParams({
+    author: '1',
+    platform: target.platform,
+    authorId: target.authorId,
+    name: target.author,
+    accountId: target.accountId ?? '',
+    tab: target.tab
+  })
+  if (target.authorSecUid) query.set('secUid', target.authorSecUid)
+  if (target.workId) query.set('workId', target.workId)
+  const suffix = `?${query.toString()}`
+  const url = devServerUrl
+    ? `${devServerUrl.replace(/\/$/, '')}/${suffix}`
+    : `collecthub://ui/index.html${suffix}`
+  void win.loadURL(url)
+  return win
+}
+
 if (!app.isPackaged) {
   // Keep development/test accounts, databases, and browser sessions separate from installed builds.
   const devUserData = join(app.getPath('appData'), `${app.getName()}-dev`)
@@ -533,7 +597,7 @@ if (!gotLock) {
     mkdirSync(userData, { recursive: true })
     const db = new Database(join(userData, 'collecthub.db'))
     await db.initializeLocal(userData)
-    await loadWindowStates(db, ['main', 'player', 'browser'])
+    await loadWindowStates(db, ['main', 'player', 'browser', 'author'])
     registerProtocol(db)
     application = new Application({
       db,
@@ -542,6 +606,9 @@ if (!gotLock) {
       parent: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       openPlayerWindow: (sessionId) => {
         createPlayerWindow(sessionId)
+      },
+      openAuthorWindow: (target) => {
+        createAuthorWindow(target)
       }
     })
     await application.init()

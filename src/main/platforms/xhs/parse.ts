@@ -9,7 +9,13 @@ import type {
 } from '../../../shared/contracts'
 import { AppError } from '../../errors'
 import { workRelativeDir } from '../../../shared/libraryPaths'
-import type { DownloadPlan, DownloadPlanMeta, PlatformIdentity, PlannedFile } from '../types'
+import type {
+  AuthorProfileResult,
+  DownloadPlan,
+  DownloadPlanMeta,
+  PlatformIdentity,
+  PlannedFile
+} from '../types'
 
 type Obj = Record<string, any>
 
@@ -583,6 +589,49 @@ export function parseXhsIdentity(raw: unknown): PlatformIdentity {
     remoteId: userId,
     nickname: text(data.nickname).trim().slice(0, 100) || '小红书用户',
     avatarUrl: normalizeXhsUrl(data.imageb || data.images)
+  }
+}
+
+export function parseXhsAuthorProfile(raw: unknown): AuthorProfileResult {
+  const data = object(raw)
+  if (data.found !== true)
+    throw new AppError('INVALID_RESPONSE', '小红书未返回有效的作者资料。')
+  const optionalCount = (value: unknown): number | null => {
+    if (value == null || value === '') return null
+    if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+    if (typeof value !== 'string') return null
+    const trimmed = value.trim().replace(/\+$/, '')
+    if (!trimmed) return null
+    const match = /^(\d+(?:\.\d+)?)\s*(万|亿|w|k|m)?$/i.exec(trimmed)
+    if (!match) return null
+    const base = Number(match[1])
+    if (!Number.isFinite(base)) return null
+    const unit = (match[2] || '').toLowerCase()
+    const multiplier =
+      unit === '万' || unit === 'w'
+        ? 10_000
+        : unit === '亿'
+          ? 100_000_000
+          : unit === 'k'
+            ? 1_000
+            : unit === 'm'
+              ? 1_000_000
+              : 1
+    return Math.round(base * multiplier)
+  }
+  const signature = text(data.desc).trim()
+  const location = text(data.location).trim()
+  return {
+    nickname: text(data.nickname).trim().slice(0, 100),
+    avatarUrl: normalizeXhsUrl(data.avatar),
+    bannerUrl: normalizeXhsUrl(data.banner),
+    signature: signature ? signature.slice(0, 500) : null,
+    followerCount: optionalCount(data.fans),
+    followingCount: optionalCount(data.follows),
+    likeCount: optionalCount(data.interaction),
+    workCount: null,
+    location: location ? location.slice(0, 100) : null,
+    verified: null
   }
 }
 

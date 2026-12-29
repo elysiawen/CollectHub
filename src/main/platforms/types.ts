@@ -14,6 +14,19 @@ export interface PlatformIdentity {
   avatarUrl: string | null
 }
 
+export interface AuthorProfileResult {
+  nickname: string
+  avatarUrl: string | null
+  bannerUrl: string | null
+  signature: string | null
+  followerCount: number | null
+  followingCount: number | null
+  likeCount: number | null
+  workCount: number | null
+  location: string | null
+  verified: boolean | null
+}
+
 export interface LikesPageResult {
   items: Work[]
   cursor: string
@@ -104,6 +117,11 @@ export interface PlatformAdapter {
   pageState(accountId: string): Promise<{ ready: boolean; captcha: boolean }>
   clearStorage(accountId: string): Promise<void>
   fetchIdentity(accountId: string): Promise<PlatformIdentity>
+  fetchAuthorProfile?(
+    accountId: string,
+    authorId: string,
+    options: { secUid?: string | null; workId?: string | null }
+  ): Promise<AuthorProfileResult>
   fetchLikesPage(accountId: string, remoteId: string, cursor: string): Promise<LikesPageResult>
   fetchFavoritesPage(accountId: string, cursor: string): Promise<FavoritesPageResult>
   fetchFoldersPage(accountId: string, cursor: string): Promise<FoldersPageResult>

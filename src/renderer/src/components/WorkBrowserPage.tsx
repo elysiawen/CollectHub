@@ -310,6 +310,18 @@ export function WorkBrowserPage(props: {
     })
   }
 
+  const openAuthor = (work: Work) => {
+    if (!account) return
+    void call('openAuthor', {
+      platform: work.platform,
+      authorId: work.authorId,
+      author: work.author,
+      authorSecUid: work.authorSecUid ?? null,
+      workId: work.id,
+      accountId: account.id
+    }).catch((error) => notify(errorMessage(error), 'error'))
+  }
+
   const shufflePlay = () => {
     if (!account) return
     void run('play', async () => {
@@ -526,6 +538,7 @@ export function WorkBrowserPage(props: {
                   selecting={multiSelect}
                   onToggle={() => toggle(work.id)}
                   onOpen={() => void openWork(work)}
+                  onAuthorClick={(target) => openAuthor(target)}
                   onContextMenu={(event) => {
                     event.preventDefault()
                     setMenu({ x: event.clientX, y: event.clientY, work })

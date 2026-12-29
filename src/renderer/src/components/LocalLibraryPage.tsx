@@ -205,6 +205,26 @@ export function LocalLibraryPage(props: {
     }
   }
 
+  const openAuthor = (item: DownloadItemInfo) => {
+    const platformAccounts = snapshot.accounts.filter((account) => account.platform === item.platform)
+    const activeAccountId =
+      platformAccounts.find((account) => account.id === snapshot.activeAccountId)?.id ?? null
+    const sourceAccountId =
+      item.sourceAccountId && platformAccounts.some((account) => account.id === item.sourceAccountId)
+        ? item.sourceAccountId
+        : null
+    const accountId = activeAccountId ?? sourceAccountId ?? platformAccounts[0]?.id ?? null
+    void call('openAuthor', {
+      platform: item.platform,
+      authorId: item.authorId,
+      author: item.author,
+      authorSecUid: item.authorSecUid ?? null,
+      workId: item.workId,
+      accountId,
+      tab: 'local'
+    }).catch((error) => notify(errorMessage(error), 'error'))
+  }
+
   const openDownloadRoot = async () => {
     try {
       await call('openFolder', { target: 'download' })
@@ -646,6 +666,7 @@ export function LocalLibraryPage(props: {
               selecting={multiSelect}
               onToggle={() => toggle(item)}
               onOpen={() => void playLocalItem(item)}
+              onAuthorClick={() => openAuthor(item)}
               onContextMenu={(event) => {
                 event.preventDefault()
                 setMenu({ x: event.clientX, y: event.clientY, item })
@@ -759,6 +780,14 @@ export function LocalLibraryPage(props: {
                     }}
                   >
                     复制作者主页
+                  </button>
+                  {' · '}
+                  <button
+                    className="link-btn"
+                    title="在新窗口查看该作者已采集与已下载的作品"
+                    onClick={() => openAuthor(detail.item)}
+                  >
+                    查看作者主页
                   </button>
                 </b>
               </div>

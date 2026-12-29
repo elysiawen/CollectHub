@@ -25,6 +25,11 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
   - One shared local library across accounts, with platform/account filters, folders, multi-select, delete, and re-download.
   - Works in progress or downloaded works can be played locally without relying on the platform.
   - Local library data lives in its own database inside the download directory, so it can travel with your files or be re-imported directly from the Local Library page.
+- **Author pages**
+  - Click an author name on any work card to open a dedicated author window with profile info (avatar, banner, bio, follower/following/likes/works stats) fetched from the platform.
+  - Two tabs: **Collected works** and **Local downloads**; the default tab follows the entry point (likes/favorites → collected works, local library → local downloads).
+  - Collected works default to the current account when opened from likes/favorites, or to all accounts when opened from the local library; switch between all accounts and other accounts of the same platform from the toolbar.
+  - Play or download the author's works and manage local downloads directly from the author page.
 - **Standalone player**
   - Separate player window with video, gallery, live photo, and background music support.
   - Resume position for videos; galleries always start from the first image.
@@ -139,9 +144,10 @@ pnpm build       # typecheck + production build
    - Use **Full Collect** to fetch the complete list.
    - Favorites support folder sync (Pixiv tags become folders).
 3. Browse, search, and filter works; right-click a card to download it, or use the toolbar to download all / selected works.
-4. Check download progress in **Download Tasks**.
-5. Open **Local Library** to manage downloaded works, add them to folders, re-download, delete, or play them.
-6. Use **Settings** to configure the download root, content types, theme, player defaults, and shortcuts.
+4. Click an author name on any card to open the author page and view that author's collected works and local downloads.
+5. Check download progress in **Download Tasks**.
+6. Open **Local Library** to manage downloaded works, add them to folders, re-download, delete, or play them.
+7. Use **Settings** to configure the download root, content types, theme, player defaults, and shortcuts.
 
 ## Data Storage
 
@@ -197,6 +203,7 @@ CollectHub/
 - Platforms change their APIs, DOM, and risk-control rules frequently; selectors, endpoints, or token handling may need updates over time.
 - Xiaohongshu note detail access relies on short-lived `xsec_token` tickets issued with list/feed responses. CollectHub automatically refreshes them from your own likes/favorites lists when needed, and falls back to searching the work title in your logged-in web session if the lists do not contain the work, which may add a short delay on the first open after expiration.
 - Logged-in content is only available while your platform session remains valid; re-login is required after a session expires.
+- Xiaohongshu author profiles are fetched from the mobile web profile page; if the platform asks for verification, a verification window pops up and the profile loads after you complete it. Pixiv's author API does not expose follower counts, so that stat is shown as `—`.
 - Electron does not include a browser sandbox for arbitrary external pages; only trusted CollectHub pages can call the local IPC bridge.
 
 ## License

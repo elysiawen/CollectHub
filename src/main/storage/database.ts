@@ -1360,6 +1360,31 @@ export class Store {
       params.push(input.accountId, input.folderId)
       firstSeen = 'COALESCE(si.firstSeen,0)'
       likeOrder = 'COALESCE(si.firstSeen,0)'
+    } else if (input.scope === 'author') {
+      if (!input.platform) throw new AppError('INVALID_INPUT', '缺少平台参数。')
+      const authorId = (input.authorId ?? '').trim()
+      const authorName = (input.author ?? '').trim()
+      if (!authorId && !authorName) throw new AppError('INVALID_INPUT', '缺少作者参数。')
+      const accountClause = input.accountId ? ' WHERE accountId=?' : ''
+      from = `FROM works w JOIN (
+        SELECT platform, workId, MIN(firstSeen) AS firstSeen FROM (
+          SELECT platform, workId, firstSeen FROM account_items${accountClause}
+          UNION ALL
+          SELECT platform, workId, firstSeen FROM saved_items${accountClause}
+        ) GROUP BY platform, workId
+      ) c ON c.platform=w.platform AND c.workId=w.id`
+      if (input.accountId) params.push(input.accountId, input.accountId)
+      where.push('w.platform=?')
+      params.push(input.platform)
+      if (authorId) {
+        where.push('w.authorId=?')
+        params.push(authorId)
+      } else {
+        where.push('w.author=?')
+        params.push(authorName)
+      }
+      firstSeen = 'c.firstSeen'
+      likeOrder = 'c.firstSeen'
     } else {
       throw new AppError('INVALID_INPUT', '不支持的查询范围。')
     }

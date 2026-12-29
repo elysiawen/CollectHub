@@ -29,12 +29,13 @@ export function platformLabel(id: string): string {
 }
 
 export const filterSchema = z.object({
-  scope: z.enum(['likes', 'favorites', 'folder', 'downloads']).default('likes'),
+  scope: z.enum(['likes', 'favorites', 'folder', 'downloads', 'author']).default('likes'),
   platform: platformSchema.optional(),
   accountId: idSchema.optional(),
   folderId: folderIdSchema.optional(),
   search: z.string().max(200).default(''),
   author: z.string().max(500).optional(),
+  authorId: z.string().max(200).optional(),
   mediaType: z.enum(['all', 'video', 'gallery']).default('all'),
   year: z
     .union([z.number().int().min(MIN_LIBRARY_YEAR).max(MAX_LIBRARY_YEAR), z.literal('unknown')])
@@ -70,6 +71,23 @@ export const commands = {
   cancelAuth: z.object({}),
   probeAccount: z.object({ accountId: idSchema }),
   openAccountBrowser: z.object({ accountId: idSchema }),
+  openAuthor: z.object({
+    platform: platformSchema,
+    authorId: z.string().trim().max(200).default(''),
+    author: z.string().trim().max(500).default(''),
+    authorSecUid: z.string().trim().max(200).nullable().default(null),
+    workId: workIdSchema.nullable().default(null),
+    accountId: idSchema.nullable().default(null),
+    tab: z.enum(['online', 'local']).default('online')
+  }),
+  authorProfile: z.object({
+    platform: platformSchema,
+    authorId: z.string().trim().max(200).default(''),
+    authorSecUid: z.string().trim().max(200).nullable().default(null),
+    authorName: z.string().trim().max(500).default(''),
+    workId: workIdSchema.nullable().default(null),
+    accountId: idSchema.nullable().default(null)
+  }),
 
   query: querySchema,
   matchingWorks: filterSchema,
@@ -238,6 +256,31 @@ export interface WorkStats {
   commentCount: number
   collectCount: number
   shareCount: number
+}
+
+export interface AuthorTarget {
+  platform: string
+  authorId: string
+  author: string
+  authorSecUid: string | null
+  workId: string | null
+  accountId: string | null
+  tab: 'online' | 'local'
+}
+
+export interface AuthorProfile {
+  platform: string
+  authorId: string
+  nickname: string
+  avatarUrl: string | null
+  bannerUrl: string | null
+  signature: string | null
+  followerCount: number | null
+  followingCount: number | null
+  likeCount: number | null
+  workCount: number | null
+  location: string | null
+  verified: boolean | null
 }
 
 export interface MediaImageSource {
@@ -535,6 +578,8 @@ export interface Outputs {
   cancelAuth: null
   probeAccount: Account
   openAccountBrowser: null
+  openAuthor: null
+  authorProfile: AuthorProfile
   cleanExpiredData: { items: CleanupItemResult[] }
   query: LibraryPage
   matchingWorks: Work[]

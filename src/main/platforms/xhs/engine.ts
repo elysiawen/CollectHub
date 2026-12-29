@@ -8,6 +8,9 @@ import { CHROME_USER_AGENT } from '../user-agent'
 type Obj = Record<string, any>
 
 const XHS_ORIGIN = 'https://www.xiaohongshu.com'
+const XHS_MOBILE_USER_AGENT =
+  'mozilla/5.0 (linux; u; android 16; zh-cn; 25042pn24c build/bp2a.250605.031.a3) applewebkit/537.36 (khtml, like gecko) chrome/122.0.6261.119 mobile safari/537.36 xiaomi/miuibrowser/19.7.50807'
+const XHS_PROFILE_QUERY = 'xhsshare=CopyLink&appuid=6396cb1b0000000026007d94&apptime=1729493012'
 const object = (value: unknown): Obj =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Obj) : {}
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -36,7 +39,7 @@ interface CapturedResponse {
   at: number
 }
 
-type SlotKind = 'main' | 'likes' | 'favorites' | 'search'
+type SlotKind = 'main' | 'likes' | 'favorites' | 'search' | 'profile'
 
 interface WindowSlot {
   kind: SlotKind
@@ -61,6 +64,7 @@ interface AccountEngine {
   likes: WindowSlot
   favorites: WindowSlot
   search: WindowSlot
+  profile: WindowSlot
 }
 
 interface NoteInteractionInfo {
@@ -416,7 +420,8 @@ export class XhsEngine {
         main: this.makeSlot('main'),
         likes: this.makeSlot('likes'),
         favorites: this.makeSlot('favorites'),
-        search: this.makeSlot('search')
+        search: this.makeSlot('search'),
+        profile: this.makeSlot('profile')
       }
       this.states.set(accountId, state)
     }
@@ -447,7 +452,7 @@ export class XhsEngine {
   }
 
   private hasVisibleWindow(state: AccountEngine): boolean {
-    return [state.main, state.likes, state.favorites, state.search].some(
+    return [state.main, state.likes, state.favorites, state.search, state.profile].some(
       (slot) => slot.window && !slot.window.isDestroyed() && slot.window.isVisible()
     )
   }
@@ -901,6 +906,7 @@ export class XhsEngine {
     this.destroySlot(state.likes)
     this.destroySlot(state.favorites)
     this.destroySlot(state.search)
+    this.destroySlot(state.profile)
     this.states.delete(accountId)
     if (notify) this.changed()
   }
@@ -919,6 +925,156 @@ export class XhsEngine {
             'payload.identity'
           )
         return raw
+      } finally {
+        this.endRequest(state)
+      }
+    })
+  }
+
+  private async completeVerification(state: AccountEngine, url: string): Promise<void> {
+    const win = await this.openSlotWindow(state, state.main, url, true)
+    this.disarmIdle(state)
+    state.interaction = 'verification'
+    this.changed()
+    win.show()
+    win.focus()
+    this.setStatus(state, 'visible')
+    const deadline = Date.now() + 180_000
+    try {
+      while (Date.now() < deadline) {
+        this.checkCancelled(state)
+        if (win.isDestroyed())
+          throw new AppError('CANCELLED', '小红书验证窗口已关闭。')
+        if (state.interaction !== 'verification' || !win.isVisible())
+          throw new AppError(
+            'VERIFICATION_REQUIRED',
+            '小红书要求人工验证，请在小红书窗口完成验证后重试。'
+          )
+        const current = win.webContents.getURL()
+        if (current && !/\/website-login\/(captcha|error)/.test(current)) {
+          await wait(1000)
+          return
+        }
+        await wait(500)
+      }
+      throw new AppError('VERIFICATION_REQUIRED', '小红书验证超时，请完成验证后重试。')
+    } finally {
+      if (state.interaction === 'verification') {
+        state.interaction = null
+        this.changed()
+      }
+      if (!win.isDestroyed()) win.hide()
+      if (state.status !== 'failed') this.setStatus(state, 'ready')
+    }
+  }
+
+  private async fetchMobileProfile(
+    state: AccountEngine,
+    accountId: string,
+    userId: string
+  ): Promise<Obj | null> {
+    const ses = this.partition(accountId)
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      this.checkCancelled(state)
+      try {
+        const url = `${XHS_ORIGIN}/user/profile/${encodeURIComponent(userId)}?${XHS_PROFILE_QUERY}`
+        const redirects: string[] = []
+        const onRedirect = (details: Electron.OnBeforeRedirectListenerDetails): void => {
+          if (/xiaohongshu\.com\/user\/profile\//.test(details.url) && details.redirectURL) {
+            redirects.push(details.redirectURL)
+          }
+        }
+        ses.webRequest.onBeforeRedirect(onRedirect)
+        let response: Response | null = null
+        try {
+          response = await ses.fetch(url, {
+            headers: {
+              'User-Agent': XHS_MOBILE_USER_AGENT,
+              'Accept-Language': 'zh-CN'
+            },
+            redirect: 'manual'
+          })
+        } catch {
+          /* redirect 会被 manual 模式取消，重定向地址由 onBeforeRedirect 捕获 */
+        } finally {
+          ses.webRequest.onBeforeRedirect(null)
+        }
+        const location =
+          redirects.find((item) => /\/website-login\/(captcha|error)/.test(item)) ??
+          redirects[redirects.length - 1] ??
+          null
+        if (location && /\/website-login\/(captcha|error)/.test(location)) {
+          if (attempt >= 4) return null
+          await this.completeVerification(state, location)
+          continue
+        }
+        if (response?.ok) {
+          const html = await response.text()
+          const parsed = this.parseSetupProfile(html)
+          if (parsed) return parsed
+        }
+      } catch (error) {
+        if (
+          error instanceof AppError &&
+          (error.code === 'CANCELLED' || error.code === 'VERIFICATION_REQUIRED')
+        )
+          throw error
+      }
+      if (attempt < 4) await wait(500)
+    }
+    return null
+  }
+
+  private extractSetupJson(html: string): string | null {
+    const marker = 'window.__SETUP_SERVER_STATE__'
+    const index = html.lastIndexOf(marker)
+    if (index < 0) return null
+    const brace = html.indexOf('{', index)
+    const scriptEnd = brace >= 0 ? html.indexOf('</script>', brace) : -1
+    if (brace < 0 || scriptEnd < 0) return null
+    let raw = html.slice(brace, scriptEnd).trim()
+    if (raw.endsWith(';')) raw = raw.slice(0, -1).trim()
+    return raw
+  }
+
+  private parseSetupProfile(html: string): Obj | null {
+    const raw = this.extractSetupJson(html)
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw) as Obj
+      const profile = parsed.profile
+      if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return null
+      const data = profile as Obj
+      const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+      const count = (value: unknown) => (value != null ? String(value) : '')
+      const nickname = text(data.nickname)
+      if (!nickname) return null
+      return {
+        found: true,
+        loggedIn: true,
+        nickname,
+        avatar: text(data.images) || text(data.image) || text(data.avatar),
+        banner: text(data.bannerImage) || text(data.bannerImageUrl) || text(data.banner),
+        desc: text(data.desc) || text(data.description),
+        location: text(data.ipLocation) || text(data.location),
+        fans: count(data.fans),
+        follows: count(data.follows),
+        interaction: count(data.likeAndCollect ?? data.interaction)
+      }
+    } catch {
+      return null
+    }
+  }
+
+  readAuthorProfile(accountId: string, userId: string): Promise<Obj | null> {
+    const state = this.stateFor(accountId)
+    return this.enqueue(state, async () => {
+      this.beginRequest(state)
+      try {
+        if (!/^[A-Za-z0-9_-]{4,64}$/.test(userId))
+          throw new AppError('INVALID_INPUT', '小红书作者标识无效。')
+        const direct = await this.fetchMobileProfile(state, accountId, userId)
+        return direct
       } finally {
         this.endRequest(state)
       }

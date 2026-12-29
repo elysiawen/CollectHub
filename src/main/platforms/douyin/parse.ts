@@ -8,6 +8,7 @@ import type {
   WorkComment,
   WorkStats
 } from '../../../shared/contracts'
+import type { AuthorProfileResult } from '../types'
 import { AppError } from '../../errors'
 import {
   assertBusinessResponse,
@@ -297,6 +298,97 @@ export function parseIdentity(data: Obj): { remoteId: string; nickname: string; 
     remoteId: user.sec_uid,
     nickname: text(user.nickname),
     avatarUrl: avatar && avatar.startsWith('http://') ? `https://${avatar.slice(7)}` : avatar
+  }
+}
+
+function profileUrl(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const raw = value.trim()
+    if (!raw) return null
+    return safeMediaUrl(raw.startsWith('http://') ? `https://${raw.slice(7)}` : raw)
+  }
+  if (!value || typeof value !== 'object') return null
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const url = profileUrl(item)
+      if (url) return url
+    }
+    return null
+  }
+  const candidate = object(value)
+  if (Array.isArray(candidate.url_list)) {
+    for (const item of candidate.url_list) {
+      const url = profileUrl(item)
+      if (url) return url
+    }
+  }
+  if (typeof candidate.url === 'string') return profileUrl(candidate.url)
+  return null
+}
+
+function optionalCount(value: unknown): number | null {
+  if (value == null || value === '') return null
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value)
+        : NaN
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : null
+}
+
+export function mergeAuthorProfiles(
+  primary: AuthorProfileResult | null,
+  fallback: AuthorProfileResult
+): AuthorProfileResult {
+  if (!primary) return fallback
+  return {
+    nickname: primary.nickname || fallback.nickname,
+    avatarUrl: primary.avatarUrl ?? fallback.avatarUrl,
+    bannerUrl: primary.bannerUrl ?? fallback.bannerUrl,
+    signature: primary.signature ?? fallback.signature,
+    followerCount: primary.followerCount ?? fallback.followerCount,
+    followingCount: primary.followingCount ?? fallback.followingCount,
+    likeCount: primary.likeCount ?? fallback.likeCount,
+    workCount: primary.workCount ?? fallback.workCount,
+    location: primary.location ?? fallback.location,
+    verified: primary.verified ?? fallback.verified
+  }
+}
+
+export function parseAuthorProfile(data: Obj): AuthorProfileResult {
+  const detail = object(data.aweme_detail)
+  const user = object(data.user ?? detail.author)
+  if (!Object.keys(user).length)
+    throw new AppError('INVALID_RESPONSE', '抖音未返回有效的作者资料。')
+  const avatarUrl =
+    profileUrl(user.avatar_larger) ??
+    profileUrl(user.avatar_medium) ??
+    profileUrl(user.avatar_300x300) ??
+    profileUrl(user.avatar_168x168) ??
+    profileUrl(user.avatar_thumb)
+  const bannerUrl =
+    profileUrl(user.cover_url) ??
+    profileUrl(user.cover_url_1) ??
+    profileUrl(user.coverUrl) ??
+    profileUrl(user.background_image) ??
+    profileUrl(user.backgroundImageUrl) ??
+    profileUrl(user.profile_cover) ??
+    profileUrl(user.cover)
+  const signature = text(user.signature).trim()
+  const location = text(user.ip_location).trim() || text(user.city).trim() || text(user.province).trim()
+  const verify = text(user.custom_verify).trim() || text(user.enterprise_verify_reason).trim()
+  return {
+    nickname: text(user.nickname).trim().slice(0, 100),
+    avatarUrl,
+    bannerUrl,
+    signature: signature ? signature.slice(0, 500) : null,
+    followerCount: optionalCount(user.follower_count),
+    followingCount: optionalCount(user.following_count),
+    likeCount: optionalCount(user.total_favorited),
+    workCount: optionalCount(user.aweme_count),
+    location: location ? location.slice(0, 100) : null,
+    verified: verify ? true : null
   }
 }
 

@@ -14,6 +14,7 @@ export function MediaCard(props: {
   selecting?: boolean
   onToggle?: () => void
   onOpen: () => void
+  onAuthorClick?: () => void
   onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   tags?: ReactNode
   overlay?: ReactNode
@@ -63,7 +64,21 @@ export function MediaCard(props: {
       <div className="media-body">
         <div className="media-title">{props.title || '未命名作品'}</div>
         <div className="media-meta">
-          <span className="media-author">@{props.author || '未知作者'}</span>
+          {props.onAuthorClick ? (
+            <button
+              type="button"
+              className="media-author media-author-btn"
+              title={`查看 @${props.author || '未知作者'} 的作者主页`}
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onAuthorClick?.()
+              }}
+            >
+              @{props.author || '未知作者'}
+            </button>
+          ) : (
+            <span className="media-author">@{props.author || '未知作者'}</span>
+          )}
           <span className="nowrap">{formatDate(props.publishedAt)}</span>
         </div>
         {props.children}

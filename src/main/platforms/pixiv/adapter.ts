@@ -3,6 +3,7 @@ import type { CommentPage, EngineState, MediaDetail } from '../../../shared/cont
 import { AppError } from '../../errors'
 import type {
   AttentionEvent,
+  AuthorProfileResult,
   DownloadPlan,
   FavoritesPageResult,
   FoldersPageResult,
@@ -17,6 +18,7 @@ import {
   buildPixivMedia,
   decodePixivTagFolderId,
   encodePixivCursor,
+  parsePixivAuthorProfile,
   parsePixivBookmarkTags,
   parsePixivBookmarksPage,
   parsePixivCommentReplies,
@@ -90,6 +92,26 @@ export class PixivAdapter implements PlatformAdapter {
 
   async fetchIdentity(accountId: string): Promise<PlatformIdentity> {
     return parsePixivIdentity(await this.engine.readIdentity(accountId))
+  }
+
+  async fetchAuthorProfile(accountId: string, authorId: string): Promise<AuthorProfileResult> {
+    const userId = authorId.trim()
+    if (!/^\d{1,20}$/.test(userId))
+      throw new AppError('INVALID_INPUT', 'Pixiv 作者标识无效。')
+    const json = await this.json(accountId, `/ajax/user/${encodeURIComponent(userId)}?full=1&lang=zh`)
+    const profile = parsePixivAuthorProfile(json, userId)
+    try {
+      const all = parsePixivEnvelope(
+        await this.json(accountId, `/ajax/user/${encodeURIComponent(userId)}/profile/all?lang=zh`)
+      )
+      const illusts =
+        all.illusts && typeof all.illusts === 'object' ? Object.keys(all.illusts).length : 0
+      const manga = all.manga && typeof all.manga === 'object' ? Object.keys(all.manga).length : 0
+      if (illusts + manga > 0) profile.workCount = illusts + manga
+    } catch (error) {
+      if (error instanceof AppError && FATAL_CODES.has(error.code)) throw error
+    }
+    return profile
   }
 
   private async resolveRemoteId(accountId: string): Promise<string> {

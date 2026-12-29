@@ -9,6 +9,7 @@ import type {
 import { AppError } from '../../errors'
 import { workRelativeDir } from '../../../shared/libraryPaths'
 import type {
+  AuthorProfileResult,
   DownloadPlan,
   DownloadPlanMeta,
   FolderSummary,
@@ -612,6 +613,62 @@ export function parsePixivIdentity(raw: unknown): PlatformIdentity {
     remoteId: userId,
     nickname: text(data.nickname).trim().slice(0, 100) || 'Pixiv 用户',
     avatarUrl: normalizePixivUrl(data.avatar)
+  }
+}
+
+function findPixivBackground(root: unknown): string | null {
+  const seen = new Set<object>()
+  const queue: { value: unknown; depth: number }[] = [{ value: root, depth: 0 }]
+  while (queue.length) {
+    const entry = queue.shift()!
+    if (!entry.value || typeof entry.value !== 'object' || entry.depth > 4 || seen.has(entry.value))
+      continue
+    seen.add(entry.value)
+    for (const [key, raw] of Object.entries(entry.value as Record<string, unknown>)) {
+      if (/avatar|profile_image|profileImage|imageBig|^image$/i.test(key)) continue
+      const url = normalizePixivUrl(raw)
+      if (url && /background|cover|banner|header/i.test(key)) return url
+      if (raw && typeof raw === 'object') {
+        if (/background|cover|banner|header/i.test(key)) {
+          const nested = raw as Record<string, unknown>
+          const nestedUrl =
+            normalizePixivUrl(nested.url) ??
+            normalizePixivUrl(nested.image) ??
+            normalizePixivUrl(nested.imageUrl)
+          if (nestedUrl) return nestedUrl
+        }
+        if (entry.depth < 4) queue.push({ value: raw, depth: entry.depth + 1 })
+      }
+    }
+  }
+  return null
+}
+
+export function parsePixivAuthorProfile(json: unknown, _authorId: string): AuthorProfileResult {
+  const body = parsePixivEnvelope(json)
+  const nickname = text(body.name).trim().slice(0, 100)
+  if (!nickname)
+    throw new AppError('INVALID_RESPONSE', 'Pixiv 未返回有效的作者资料。')
+  const optionalNumber = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+  const signature = text(body.comment).trim()
+  const avatarUrl =
+    normalizePixivUrl(body.imageBig) ??
+    normalizePixivUrl(body.image) ??
+    normalizePixivUrl(body.profileImageUrl)
+  const bannerUrl = findPixivBackground(body)
+  const location = text(body.location ?? body.region).trim()
+  return {
+    nickname,
+    avatarUrl,
+    bannerUrl,
+    signature: signature ? signature.slice(0, 500) : null,
+    followerCount: optionalNumber(body.followerCount ?? body.followers),
+    followingCount: optionalNumber(body.following ?? body.followingCount),
+    likeCount: null,
+    workCount: optionalNumber(body.illustCount ?? body.workCount),
+    location: location ? location.slice(0, 100) : null,
+    verified: null
   }
 }
 
