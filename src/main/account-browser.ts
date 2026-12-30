@@ -14,6 +14,19 @@ const browsers = new Map<string, BrowserWindow>()
 
 const isWebUrl = (url: string): boolean => /^https?:\/\//i.test(url)
 
+function accountSession(accountId: string): Electron.Session {
+  return session.fromPartition(`persist:collecthub-${accountId}`)
+}
+
+export async function clearAccountLoginData(accountId: string): Promise<void> {
+  closeAccountBrowserWindow(accountId)
+  try {
+    await accountSession(accountId).clearStorageData({ storages: ['cookies', 'localstorage'] })
+  } catch {
+    throw new AppError('STORAGE_ERROR', '清除账号登录信息失败，请重试。')
+  }
+}
+
 export function openAccountBrowserWindow(account: Account): void {
   const existing = browsers.get(account.id)
   if (existing && !existing.isDestroyed()) {
@@ -25,7 +38,7 @@ export function openAccountBrowserWindow(account: Account): void {
   const home = PLATFORM_HOME[account.platform]
   if (!home) throw new AppError('INVALID_INPUT', '该平台暂不支持内置浏览器。')
 
-  const partition = session.fromPartition(`persist:collecthub-${account.id}`)
+  const partition = accountSession(account.id)
   partition.setUserAgent(CHROME_USER_AGENT)
   partition.setPermissionRequestHandler((_contents, permission, callback) => {
     callback(permission === 'fullscreen')

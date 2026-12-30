@@ -1,11 +1,12 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import { Check, Image as ImageIcon, Play, Video } from 'lucide-react'
 import { formatDate, formatDuration, workTypeLabel } from '../format'
+import type { LocalCoverMode } from '../uiPrefs'
 import { LocalThumbnail } from './LocalThumbnail'
 
 export function MediaCard(props: {
   coverUrl: string | null
-  localCover?: { libraryId: string; updatedAt: number }
+  localCover?: { libraryId: string; updatedAt: number; mode: LocalCoverMode }
   mediaType: 'video' | 'gallery'
   isLive: boolean
   title: string
@@ -23,10 +24,11 @@ export function MediaCard(props: {
   children?: ReactNode
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const coverKey = props.localCover
-    ? [props.localCover.libraryId, props.coverUrl, props.localCover.updatedAt].join(':')
-    : props.coverUrl
-  const showCover = !!props.coverUrl && coverKey !== failedUrl
+  const placeholder = (
+    <div className="placeholder">
+      {props.mediaType === 'gallery' ? <ImageIcon size={30} /> : <Play size={30} />}
+    </div>
+  )
   const duration = formatDuration(props.durationMs ?? null)
   return (
     <div
@@ -36,24 +38,21 @@ export function MediaCard(props: {
       title={props.selecting ? '点击选择作品' : props.title || '未命名作品'}
     >
       <div className="media-cover">
-        {showCover && props.localCover && props.coverUrl ? (
+        {props.localCover && props.coverUrl ? (
           <LocalThumbnail
             {...props.localCover}
             url={props.coverUrl}
-            onError={() => setFailedUrl(coverKey)}
+            mediaType={props.mediaType}
+            fallback={placeholder}
           />
-        ) : showCover ? (
+        ) : props.coverUrl && props.coverUrl !== failedUrl ? (
           <img
-            src={props.coverUrl ?? undefined}
+            src={props.coverUrl}
             alt=""
             loading="lazy"
             onError={() => setFailedUrl(props.coverUrl)}
           />
-        ) : (
-          <div className="placeholder">
-            {props.mediaType === 'gallery' ? <ImageIcon size={30} /> : <Play size={30} />}
-          </div>
-        )}
+        ) : placeholder}
         {props.selecting ? (
           <div
             className={`media-check ${props.selected ? 'checked' : ''}`}

@@ -7,6 +7,7 @@ import type { Database } from '../storage/client'
 export class AuthService {
   private state: AuthState | null = null
   private generation = 0
+  private reset: { accountId: string; cancelled: boolean } | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
@@ -22,35 +23,52 @@ export class AuthService {
     return this.state
   }
 
-  isActiveFor(accountId: string): boolean {
+  private isActiveFor(accountId: string): boolean {
     return this.state?.accountId === accountId
   }
 
-  async start(accountId: string, kind: 'login' | 'verification'): Promise<void> {
-    if (this.state?.accountId === accountId) {
-      this.deps.adapter.setInteraction(accountId, kind)
-      this.setState({ ...this.state, kind })
+  async relogin(accountId: string, clearLoginData: (id: string) => Promise<void>): Promise<void> {
+    if (this.reset) throw new AppError('TASK_BUSY', '正在清除登录信息，请稍候。')
+    this.cancel(accountId)
+    const reset = { accountId, cancelled: false }
+    this.reset = reset
+    try {
+      this.deps.adapter.release(accountId)
+      // Record pending status before the irreversible clear, then roll back if it fails.
+      const previous = await this.deps.db.call('setAccountVerification', { accountId, verifiedAt: null })
       try {
-        await this.deps.adapter.show(accountId)
-      } catch {
-        /* polling reports readiness */
+        await clearLoginData(accountId)
+      } catch (error) {
+        if (previous !== null) {
+          await this.deps.db.call('setAccountVerification', { accountId, verifiedAt: previous })
+        }
+        throw error
       }
-      return
+    } finally {
+      this.reset = null
+      this.deps.changed()
     }
-    if (this.state) {
-      const previousAccountId = this.state.accountId
-      this.stopLocal()
-      void this.deps.adapter.hide(previousAccountId).catch(() => undefined)
+    if (!reset.cancelled) await this.start(accountId, 'login')
+  }
+
+  async start(accountId: string, kind: 'login' | 'verification'): Promise<void> {
+    if (this.reset?.accountId === accountId) return
+    const current = this.state
+    const resuming = current?.accountId === accountId && current.status !== 'failed'
+    if (resuming) {
+      this.setState({ ...current, kind })
+    } else {
+      if (current && current.accountId !== accountId) this.cancel(current.accountId)
+      this.generation += 1
+      this.setState({
+        accountId,
+        kind,
+        status: 'waiting',
+        message: kind === 'verification' ? '请在登录窗口完成安全验证。' : '请在登录窗口完成登录。',
+        code: null
+      })
     }
-    this.generation += 1
     const generation = this.generation
-    this.setState({
-      accountId,
-      kind,
-      status: 'waiting',
-      message: kind === 'verification' ? '请在登录窗口完成安全验证。' : '请在登录窗口完成登录。',
-      code: null
-    })
     this.deps.adapter.setInteraction(accountId, kind)
     try {
       await this.deps.adapter.show(accountId)
@@ -66,21 +84,23 @@ export class AuthService {
       this.schedule(accountId, generation, 2500)
       return
     }
-    this.schedule(accountId, generation, 700)
+    if (generation !== this.generation) {
+      if (!this.isActiveFor(accountId)) await this.deps.adapter.hide(accountId).catch(() => undefined)
+      return
+    }
+    if (!resuming) this.schedule(accountId, generation, 700)
   }
 
-  cancel(): void {
-    const accountId = this.state?.accountId
+  cancel(accountId?: string): void {
+    if (this.reset && (!accountId || accountId === this.reset.accountId)) this.reset.cancelled = true
+    const activeId = this.state?.accountId
+    if (!activeId || (accountId && accountId !== activeId)) return
     this.stopLocal()
-    if (accountId) void this.deps.adapter.hide(accountId).catch(() => undefined)
-    this.deps.changed()
+    void this.deps.adapter.hide(activeId).catch(() => undefined)
   }
 
   handleWindowClosed(accountId: string): void {
-    if (this.state?.accountId === accountId) {
-      this.stopLocal()
-      this.deps.changed()
-    }
+    if (this.isActiveFor(accountId)) this.stopLocal()
   }
 
   private stopLocal(): void {
@@ -118,6 +138,7 @@ export class AuthService {
   }
 
   private schedule(accountId: string, generation: number, delay: number): void {
+    if (generation !== this.generation) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => void this.poll(accountId, generation), delay)
   }

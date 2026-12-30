@@ -106,6 +106,7 @@ export function AccountsPage(props: {
         <div className="account-grid">
           {snapshot.accounts.map((account) => {
             const active = account.id === activeAccountId
+            const verified = !!account.remoteId && account.lastVerifiedAt !== null
             const displayName = account.nickname || account.name
             const count = counts[account.id]
             return (
@@ -123,8 +124,8 @@ export function AccountsPage(props: {
                     </b>
                     <span>{account.name}</span>
                   </div>
-                  <span className={`tag-plain ${account.remoteId ? 'ok' : 'warn'}`}>
-                    {account.remoteId ? '已登录' : '未登录'}
+                  <span className={`tag-plain ${verified ? 'ok' : 'warn'}`}>
+                    {verified ? '已登录' : account.remoteId ? '待登录' : '未登录'}
                   </span>
                 </div>
 
@@ -168,17 +169,18 @@ export function AccountsPage(props: {
                 <div className="account-card-actions">
                   <div className="account-card-actions-main">
                     <button
-                      className={`btn btn-sm ${account.remoteId ? '' : 'btn-primary'}`}
+                      className={`btn btn-sm ${verified ? '' : 'btn-primary'}`}
+                      disabled={refreshingId === account.id}
                       onClick={() => props.onLogin(account)}
-                      title={account.remoteId ? '重新登录该账号' : '登录该账号'}
+                      title={account.remoteId ? '清除该账号的 Cookie 和本地存储后重新登录' : '登录该账号'}
                     >
                       <LogIn size={14} /> {account.remoteId ? '重新登录' : '登录'}
                     </button>
                     <button
-                      className={`btn btn-sm ${account.remoteId ? 'btn-primary' : ''}`}
-                      disabled={!account.remoteId}
+                      className={`btn btn-sm ${verified ? 'btn-primary' : ''}`}
+                      disabled={!verified}
                       onClick={() => void openBrowser(account)}
-                      title={account.remoteId ? '使用该账号打开内置浏览器浏览平台网页' : '请先登录该账号'}
+                      title={verified ? '使用该账号打开内置浏览器浏览平台网页' : '请先登录该账号'}
                     >
                       <Globe size={14} /> 打开浏览器
                     </button>
@@ -186,7 +188,7 @@ export function AccountsPage(props: {
                   <div className="account-card-actions-sub">
                     <button
                       className="btn btn-sm"
-                      disabled={!account.remoteId || refreshingId === account.id}
+                      disabled={!verified || refreshingId === account.id}
                       onClick={() => void refreshProfile(account)}
                       title="刷新头像、昵称与核验时间"
                     >

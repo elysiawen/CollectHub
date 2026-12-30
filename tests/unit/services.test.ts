@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AppError } from '../../src/main/errors'
 import { Store } from '../../src/main/storage/database'
 import type { Database } from '../../src/main/storage/client'
 import type { PlatformAdapter } from '../../src/main/platforms/types'
+import { AuthService } from '../../src/main/services/auth'
 import { CollectionService } from '../../src/main/services/collection'
 import { FavoritesService } from '../../src/main/services/favorites'
 import type { CollectionTask, FavoritesTask, Work } from '../../src/shared/contracts'
@@ -158,6 +160,135 @@ function wrapStore(store: Store): Database {
     call: async (method: string, input: unknown) => store.call(method, input)
   } as unknown as Database
 }
+
+describe('Account relogin', () => {
+  it('clears before opening the login window and keeps the original identity bound', async () => {
+    const store = createStore()
+    const ids = setupAccounts(store)
+    const accountId = ids[0]!
+    const other = store.call('account', { accountId: ids[1]! })
+    const adapter = createAdapter(ids)
+    const events: string[] = []
+    adapter.release = (id) => { events.push(`release ${id}`) }
+    adapter.show = async (id) => { events.push(`show ${id}`) }
+    const auth = new AuthService({ adapter, db: wrapStore(store), changed: () => {} })
+    vi.useFakeTimers()
+    try {
+      await auth.relogin(accountId, async (id) => {
+        events.push(`clear ${id}`)
+        await auth.start(id, 'verification')
+      })
+      expect(events).toEqual([`release ${accountId}`, `clear ${accountId}`, `show ${accountId}`])
+      expect(store.call('account', { accountId })).toMatchObject({
+        remoteId: REMOTE_IDS[0], lastVerifiedAt: null
+      })
+      const originalIdentity = adapter.fetchIdentity
+      adapter.fetchIdentity = async () => ({ remoteId: REMOTE_IDS[1]!, nickname: '其他账号', avatarUrl: null })
+      await vi.advanceTimersByTimeAsync(700)
+      expect(auth.getState()?.code).toBe('IDENTITY_MISMATCH')
+      expect(store.call('account', { accountId }).lastVerifiedAt).toBeNull()
+      adapter.fetchIdentity = originalIdentity
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(auth.getState()).toBeNull()
+      expect(store.call('account', { accountId }).lastVerifiedAt).toBeGreaterThan(0)
+      expect(store.call('account', { accountId: ids[1]! })).toEqual(other)
+    } finally {
+      auth.cancel()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops on a storage failure and allows a fresh retry', async () => {
+    const store = createStore()
+    const ids = setupAccounts(store)
+    const adapter = createAdapter(ids)
+    const show = vi.spyOn(adapter, 'show')
+    const auth = new AuthService({ adapter, db: wrapStore(store), changed: () => {} })
+    const clear = vi.fn().mockRejectedValueOnce(new Error('clear failed')).mockResolvedValueOnce(undefined)
+    const previous = store.call('account', { accountId: ids[0]! })
+    await expect(auth.relogin(ids[0]!, clear)).rejects.toThrow('clear failed')
+    expect(store.call('account', { accountId: ids[0]! })).toEqual(previous)
+    expect(show).not.toHaveBeenCalled()
+    expect(auth.getState()).toBeNull()
+    await auth.relogin(ids[0]!, clear)
+    auth.cancel()
+    expect(show).toHaveBeenCalledExactlyOnceWith(ids[0])
+  })
+
+  it('rejects a stale profile refresh that finishes after the login data was cleared', () => {
+    const store = createStore()
+    const accountId = setupAccounts(store)[0]!
+    const previous = store.call('setAccountVerification', { accountId, verifiedAt: null })
+    expect(() => store.call('bindAccount', {
+      accountId,
+      remoteId: REMOTE_IDS[0]!,
+      nickname: '旧资料',
+      avatarUrl: null,
+      expectedVerifiedAt: previous,
+      verifiedAt: Date.now()
+    })).toThrow('登录状态已变化')
+    expect(store.call('account', { accountId }).lastVerifiedAt).toBeNull()
+  })
+
+  it('keeps a cancelled login window hidden if loading finishes late', async () => {
+    const store = createStore()
+    const ids = setupAccounts(store)
+    const adapter = createAdapter(ids)
+    const auth = new AuthService({ adapter, db: wrapStore(store), changed: () => {} })
+    let visible = false
+    adapter.show = async () => {
+      await Promise.resolve()
+      visible = true
+    }
+    adapter.hide = async () => { visible = false }
+    const pending = auth.start(ids[0]!, 'login')
+    auth.cancel()
+    await pending
+    expect(visible).toBe(false)
+    expect(auth.getState()).toBeNull()
+  })
+
+  it('preserves another login when clearing fails', async () => {
+    const store = createStore()
+    const ids = setupAccounts(store)
+    const adapter = createAdapter(ids)
+    const auth = new AuthService({ adapter, db: wrapStore(store), changed: () => {} })
+    try {
+      await auth.start(ids[1]!, 'verification')
+      const previous = auth.getState()
+      await expect(auth.relogin(ids[0]!, async () => {
+        throw new Error('clear failed')
+      })).rejects.toThrow('clear failed')
+      expect(auth.getState()).toEqual(previous)
+    } finally {
+      auth.cancel()
+    }
+  })
+
+  it('resumes verification after a storage error without clearing login data again', async () => {
+    const store = createStore()
+    const ids = setupAccounts(store)
+    const accountId = ids[0]!
+    const adapter = createAdapter(ids)
+    vi.spyOn(adapter, 'fetchIdentity').mockRejectedValueOnce(new AppError('STORAGE_ERROR', '读取失败'))
+    const clear = vi.fn().mockResolvedValue(undefined)
+    const auth = new AuthService({ adapter, db: wrapStore(store), changed: () => {} })
+    vi.useFakeTimers()
+    try {
+      await auth.relogin(accountId, clear)
+      await vi.advanceTimersByTimeAsync(700)
+      expect(auth.getState()?.code).toBe('STORAGE_ERROR')
+      await auth.start(accountId, 'login')
+      await vi.advanceTimersByTimeAsync(700)
+      expect(auth.getState()).toBeNull()
+      expect(store.call('account', { accountId }).lastVerifiedAt).toBeGreaterThan(0)
+      expect(clear).toHaveBeenCalledTimes(1)
+    } finally {
+      auth.cancel()
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('CollectionService multi-account concurrency', () => {
   it('keeps both accounts running when two collections start together', async () => {

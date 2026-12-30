@@ -21,7 +21,11 @@ import {
   type DownloadContentPreferences
 } from '../shared/preferences'
 import { AppError } from './errors'
-import { closeAccountBrowserWindow, openAccountBrowserWindow } from './account-browser'
+import {
+  clearAccountLoginData,
+  closeAccountBrowserWindow,
+  openAccountBrowserWindow
+} from './account-browser'
 import { runExpiredDataCleanup } from './cleanup'
 import type { Database } from './storage/client'
 import { DouyinAdapter } from './platforms/douyin/adapter'
@@ -491,7 +495,7 @@ export class Application {
         this.collection.cancelAccount(account.id)
         this.favorites.cancelAccount(account.id)
         this.router.release(account.id)
-        if (this.auth.isActiveFor(account.id)) this.auth.cancel()
+        this.auth.cancel(account.id)
         await db.call('deleteAccount', { accountId: account.id })
         await this.router.clearStorage(account.id).catch(() => undefined)
         this.router.forgetAccount(account.id)
@@ -506,6 +510,15 @@ export class Application {
       case 'login': {
         await db.call('account', { accountId: input.accountId })
         await this.auth.start(input.accountId, 'login')
+        const state = this.auth.getState()
+        if (!state || state.accountId !== input.accountId) throw new AppError('CANCELLED', '登录已取消。')
+        if (state.status === 'failed') throw new AppError(state.code ?? 'BROWSER_NOT_READY', state.message)
+        return null
+      }
+      case 'relogin': {
+        const account = await db.call('account', { accountId: input.accountId })
+        if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录该账号。')
+        await this.auth.relogin(account.id, clearAccountLoginData)
         return null
       }
       case 'cancelAuth':
@@ -513,7 +526,8 @@ export class Application {
         return null
       case 'probeAccount': {
         const account = await db.call('account', { accountId: input.accountId })
-        if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录该账号。')
+        if (!account.remoteId || account.lastVerifiedAt === null)
+          throw new AppError('AUTH_REQUIRED', '请先登录该账号。')
         try {
           const identity = await this.router.fetchIdentity(account.id)
           const updated = await db.call('bindAccount', {
@@ -521,6 +535,7 @@ export class Application {
             remoteId: identity.remoteId,
             nickname: identity.nickname,
             avatarUrl: identity.avatarUrl,
+            expectedVerifiedAt: account.lastVerifiedAt,
             verifiedAt: Date.now()
           })
           await this.syncLocalAccounts([updated])
@@ -538,7 +553,8 @@ export class Application {
       }
       case 'openAccountBrowser': {
         const account = await db.call('account', { accountId: input.accountId })
-        if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录该账号后再打开内置浏览器。')
+        if (!account.remoteId || account.lastVerifiedAt === null)
+          throw new AppError('AUTH_REQUIRED', '请先登录该账号后再打开内置浏览器。')
         openAccountBrowserWindow(account)
         return null
       }

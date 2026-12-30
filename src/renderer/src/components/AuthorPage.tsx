@@ -29,10 +29,10 @@ import { AuthorHeader } from './AuthorHeader'
 import { AuthorTools } from './AuthorTools'
 import { AuthorWork } from './AuthorWork'
 import type { QueueEntry } from './Player'
-import { readAuthorProfileOnline } from '../uiPrefs'
+import { readAuthorProfileOnline, useLocalCoverMode } from '../uiPrefs'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
-const PAGE_SIZE = 48
+const PAGE_SIZE = 50
 const MAX_QUEUE = 2000
 
 type Tab = 'online' | 'local'
@@ -101,6 +101,7 @@ export function AuthorPage(props: {
   const [profileLoaded, setProfileLoaded] = useState(false)
   const pageRef = useRef<HTMLElement>(null)
   const [onlineEnabled] = useState(readAuthorProfileOnline)
+  const coverMode = useLocalCoverMode()
   const authorName = profile?.nickname || target.author
 
   useEffect(() => {
@@ -635,6 +636,7 @@ export function AuthorPage(props: {
             return (
               <AuthorWork
                 libraryId={localData?.libraryId}
+                coverMode={coverMode}
                 entry={entry}
                 selected={selection.has(key)}
                 selecting={multiSelect}

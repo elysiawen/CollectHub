@@ -23,13 +23,14 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
   - Concurrent file downloads (up to 3), resumable `.part` files, automatic skip of completed files, and task history management.
 - **Local library**
   - One shared local library across accounts, with platform/account filters, folders, multi-select, delete, and re-download.
+  - The Local Library and author pages show up to 50 works per page. CollectHub prioritizes visible covers and preloads nearby rows as you scroll.
   - Works in progress or downloaded works can be played locally without relying on the platform.
   - Local library data lives in its own database inside the download directory, so it can travel with your files or be restored by selecting its folder in Settings.
 - **Author pages**
   - Click an author's name to see their profile and the works you've collected or downloaded. The window follows the app's light or dark theme and shows an ink-wash landscape when the author has no banner.
   - Open a profile from Likes or Favorites to see **Collected works** (已采集) for the current account. Open it from the Local Library to start on **Local downloads** (本地作品), with collected works scoped to all accounts on that platform.
   - Use the sticky toolbar to switch accounts, search, filter by media type or publication date, and sort by publication, collection, or download time. Play works, download a selection, or manage local files directly from the gallery.
-  - By default, CollectHub requests the author's avatar, banner, bio, and statistics from the platform. Turn off **Settings → 作者页 → 联网获取作者资料** to use saved author details the next time you open a profile.
+  - By default, CollectHub requests the author's avatar, banner, bio, and statistics from the platform. Turn off **Settings → 常规 → 本地库与作者页 → 联网获取作者资料** to use saved author details the next time you open a profile.
 - **Standalone player**
   - Videos resume from the saved position. Hover over the timeline to preview a timestamp, then click or drag to seek.
   - Galleries start at the first image and support live photos and background music. Use the side arrows or click a timeline segment to jump to an image. Galleries with more than 30 images use a slider.
@@ -114,7 +115,7 @@ To publish a new version:
 
 ### Auto update
 
-Packaged builds check GitHub Releases for updates once on launch (Settings → 软件更新 also has a manual check button).
+Packaged builds check GitHub Releases for updates on launch. You can also check manually under **Settings → 数据与更新 → 软件更新**.
 The workflow uploads the update manifests (`latest*.yml`) and `.blockmap` files needed by `electron-updater`.
 
 - **Windows**: supported for the NSIS installer build.
@@ -148,9 +149,24 @@ pnpm build       # typecheck + production build
 4. Right-click a card to download it, or use the toolbar to download selected works or all matching results.
 5. Open **Task Center** (任务中心) to track downloads under **下载任务** and batch removals of likes or favorites under **取消任务**.
 6. Open **Local Library** to manage downloaded works, add them to folders, re-download, delete, or play them.
-7. Use **Settings** to configure the download root, content types, theme, player defaults, and shortcuts.
+7. Open **Settings** to adjust appearance and browsing (**常规**), downloads (**下载**), playback defaults (**播放**), shortcuts (**快捷键**), or diagnostics and updates (**数据与更新**).
 
-By default, closing the main window hides CollectHub in the system tray. Use the tray menu to restore the window (**显示主窗口**) or quit the app (**退出 CollectHub**). To change this behavior, turn off **Settings → 窗口 → 关闭按钮最小化到托盘**.
+By default, closing the main window hides CollectHub in the system tray. Use the tray menu to restore the window (**显示主窗口**) or quit the app (**退出 CollectHub**). To change this behavior, turn off **Settings → 常规 → 外观与窗口 → 关闭窗口时最小化到托盘**.
+
+### Local cover settings
+
+Open **Settings → 常规 → 本地库与作者页** to adjust covers in the Local Library and the **本地作品** tab on author pages.
+
+- **本地封面** defaults to **缩略图**. CollectHub sizes gallery previews to fit the cards and caches them in memory without writing extra thumbnail files to disk. Choose **原图** to load the original images directly. Both modes reuse existing video covers without recompressing them.
+- **封面并发数** limits how many local covers can load at once across the main window and all author windows. Choose **1–10** (default **5**). The limit applies to both modes.
+
+### Signing in again
+
+In **账户管理**, select **重新登录** on the account you want to use. Review the account name in the warning dialog. Select **取消** or press `Esc` to keep the current session.
+
+Choosing **清除并重新登录** closes that account's built-in browser, clears its cookies and site `localStorage` on this device, and opens the login window. This may interrupt online tasks for that account. CollectHub keeps your likes, favorites, downloads, app preferences, and other accounts' sessions.
+
+Sign in with the original platform account. If you close the window before verification finishes, the account stays linked and shows **待登录**.
 
 ### Comments and replies
 
@@ -162,7 +178,7 @@ Open an online work from Douyin, Xiaohongshu, or Pixiv and press `C` or click th
 
 ### Default player shortcuts
 
-Customize these keys in **Settings → 播放器快捷键**. Hover over a player control to see its assigned shortcut.
+Customize these keys in **Settings → 快捷键 → 播放器快捷键**. Hover over a player control to see its assigned shortcut.
 
 | Key | Action |
 | --- | --- |
@@ -193,8 +209,8 @@ CollectHub keeps online account data and the local library in two separate SQLit
   - Paths are stored relative to the download root (for example `pixiv/55758315/146353632`); absolute paths are resolved at runtime by joining the configured download root.
   - Before a download root is chosen, it is stored under `<Electron userData>/local-library/local-library.db` and automatically moves into the download root once a root is selected.
   - Copying the download folder to another computer lets CollectHub pick up the local library automatically after selecting the same download root.
-  - Selecting a download folder in **Settings → 下载根目录** reads the existing `local-library.db` in that folder when present, or creates a new local library there when none exists.
-- **Interface preferences** live in the app's `localStorage`. These include the theme, close-to-tray behavior, author profile lookup setting, playback defaults, volume, and keyboard shortcuts.
+  - Selecting a download folder in **Settings → 下载 → 下载根目录** reads the existing `local-library.db` in that folder when present, or creates a new local library there when none exists.
+- **Interface preferences** live in the app's `localStorage`. These include the theme, close-to-tray behavior, local cover mode and concurrency, author profile lookup setting, playback defaults, volume, and keyboard shortcuts.
 - Browser sessions: `<Electron userData>/Partitions/collecthub-<accountId>`
 - Downloaded files: user-selected download root, organized by platform / author / work (for example `xhs/<authorId>/<workId>`; the database platform id for Xiaohongshu is `xhs`).
 - Encrypted/authenticated cookies stay in Chromium's local profile and are never uploaded anywhere by the app.
@@ -217,6 +233,7 @@ CollectHub/
 │  │  ├─ AuthorWindow.tsx   # Author profiles and works
 │  │  ├─ PlayerWindow.tsx   # Standalone player
 │  │  ├─ components/        # Pages, media controls, and shared UI
+│  │  ├─ thumbnails/        # Shared worker, cover loading queue, and memory cache
 │  │  ├─ assets/            # App icon and default author banner
 │  │  └─ styles/
 │  │     ├─ global.css      # Theme variables, shared controls, and main app
@@ -234,6 +251,7 @@ CollectHub/
 
 - **Platform engines** use a hidden Electron `BrowserWindow` with a per-account persistent partition to replicate real browser sign-in and requests. This keeps request signing and anti-bot environment handling inside the real page rather than reimplementing it.
 - **Local library and online data** share a common presentation layer (`MediaCard`, filters, toolbars, paging), and likes/favorites share `WorkBrowserPage`.
+- **Local covers** use a `SharedWorker` to merge duplicate requests across windows, cancel unneeded loads, and resize images off the UI thread. Small static images can skip resizing. The worker evicts the least recently used covers to keep its cache within 256 MiB and 2,000 entries.
 - **State consistency**: list queries use identity guards to avoid stale data from previous accounts/filters/pages, and account switching is optimistic in the UI with rollback on failure.
 - **Download isolation**: download tasks resolve the correct account per platform item, support pause/stop without race conditions, and resume partial files.
 - **Split local storage** keeps the file catalog in `local-library.db` alongside the downloads. The main database holds account data, task history, and video progress. The renderer saves interface preferences in `localStorage`.

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { LocalCoverMode } from '../uiPrefs'
 import { LocalThumbnail } from './LocalThumbnail'
 import { Check, CircleCheck, Ellipsis, Images, Play, ScanLine } from 'lucide-react'
 import type { DownloadItemInfo, Work } from '../../../shared/contracts'
@@ -7,6 +8,7 @@ import { formatDate, formatDuration, itemStatusLabel, workTypeLabel } from '../f
 export function AuthorWork(props: {
   entry: Work | DownloadItemInfo
   libraryId?: string
+  coverMode: LocalCoverMode
   selecting: boolean
   selected: boolean
   onClick: () => void
@@ -15,13 +17,11 @@ export function AuthorWork(props: {
   const { entry, selected, selecting, onMenu } = props
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const local = 'workId' in entry ? entry : null
-  const coverKey = local && props.libraryId
-    ? [props.libraryId, local.coverUrl, local.updatedAt].join(':')
-    : entry.coverUrl
   const pending = local && local.status !== 'completed'
   const type = workTypeLabel(entry.mediaType, entry.isLive)
   const video = entry.mediaType === 'video'
   const Icon = video ? Play : entry.isLive ? ScanLine : Images
+  const placeholder = <Icon className="author-no-cover" size={32} strokeWidth={1.25} />
   const title = entry.title || '未命名作品'
   const downloaded = 'downloaded' in entry && entry.downloaded
 
@@ -40,14 +40,16 @@ export function AuthorWork(props: {
         aria-pressed={selecting ? selected : undefined}
       >
         <span className="author-cover">
-          {local?.coverUrl && props.libraryId && coverKey !== failedUrl ? (
+          {local?.coverUrl && props.libraryId ? (
             <LocalThumbnail
               url={local.coverUrl}
               libraryId={props.libraryId}
               updatedAt={local.updatedAt}
-              onError={() => setFailedUrl(coverKey)}
+              mediaType={local.mediaType}
+              mode={props.coverMode}
+              fallback={placeholder}
             />
-          ) : entry.coverUrl && coverKey !== failedUrl ? (
+          ) : entry.coverUrl && entry.coverUrl !== failedUrl ? (
             <img
               src={entry.coverUrl}
               alt=""
@@ -55,9 +57,7 @@ export function AuthorWork(props: {
               draggable={false}
               onError={() => setFailedUrl(entry.coverUrl)}
             />
-          ) : (
-            <Icon className="author-no-cover" size={32} strokeWidth={1.25} />
-          )}
+          ) : placeholder}
           {selecting && <span className="author-tick">{selected && <Check size={16} />}</span>}
           <span className="author-kind" aria-label={type} title={type}>
             <Icon size={15} fill={video ? 'currentColor' : 'none'} />

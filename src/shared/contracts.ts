@@ -74,6 +74,7 @@ export const commands = {
   }),
   accountLocalSummary: z.object({ accountId: idSchema }),
   login: z.object({ accountId: idSchema }),
+  relogin: z.object({ accountId: idSchema }),
   cancelAuth: z.object({}),
   probeAccount: z.object({ accountId: idSchema }),
   openAccountBrowser: z.object({ accountId: idSchema }),
@@ -596,6 +597,7 @@ export interface Outputs {
   removeAccount: null
   accountLocalSummary: { count: number; totalBytes: number }
   login: null
+  relogin: null
   cancelAuth: null
   probeAccount: Account
   openAccountBrowser: null

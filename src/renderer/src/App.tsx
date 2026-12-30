@@ -123,6 +123,7 @@ export function App() {
   const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(initialExpandedAccounts)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [addOpen, setAddOpen] = useState(false)
+  const [reloginTarget, setReloginTarget] = useState<Account | null>(null)
   const [renameTarget, setRenameTarget] = useState<Account | null>(null)
   const [removeTarget, setRemoveTarget] = useState<Account | null>(null)
   const [removeSummary, setRemoveSummary] = useState<{ count: number; totalBytes: number } | null>(
@@ -297,6 +298,19 @@ export function App() {
       notify(`已打开${platformLabel(account.platform)}登录窗口，请在窗口中完成登录。`, 'info')
     } catch (error) {
       notify(errorMessage(error), 'error')
+    }
+  }
+
+  const confirmRelogin = async () => {
+    if (!reloginTarget || dialogBusy) return
+    setDialogBusy(true)
+    try {
+      await call('relogin', { accountId: reloginTarget.id })
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    } finally {
+      setReloginTarget(null)
+      setDialogBusy(false)
     }
   }
 
@@ -524,7 +538,10 @@ export function App() {
               activeAccountId={activeAccountId}
               notify={notify}
               onAddAccount={() => setAddOpen(true)}
-              onLogin={(account) => void handleLogin(account)}
+              onLogin={(account) => {
+                if (account.remoteId) setReloginTarget(account)
+                else void handleLogin(account)
+              }}
               onRename={(account) => setRenameTarget(account)}
               onRemove={openRemoveDialog}
               onReorderAccounts={handleReorderAccounts}
@@ -603,6 +620,26 @@ export function App() {
           onClose={() => setAddOpen(false)}
           onSubmit={(name, platform) => void handleAddAccount(name, platform)}
         />
+      ) : null}
+
+      {reloginTarget ? (
+        <Dialog
+          variant="confirm"
+          title="确认重新登录？"
+          danger
+          confirmLabel="清除并重新登录"
+          busy={dialogBusy}
+          onConfirm={() => void confirmRelogin()}
+          onClose={() => setReloginTarget(null)}
+        >
+          <div style={{ overflowWrap: 'anywhere' }}>
+            将关闭{platformLabel(reloginTarget.platform)}账号「{reloginTarget.name}」的内置浏览器，
+            清除该账号在本机的 Cookie 和本地存储（localStorage）。
+          </div>
+          <div style={{ marginTop: 10 }}>
+            清除后需要重新登录原账号，正在进行的在线任务可能中断。喜欢、收藏和已下载的作品都会保留。
+          </div>
+        </Dialog>
       ) : null}
 
       {renameTarget ? (

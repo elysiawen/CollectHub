@@ -1566,48 +1566,81 @@ textarea.input {
 
 /* ------------------------------------------------------------ settings */
 
+.page.settings-page {
+  overflow: hidden;
+  padding-bottom: 0;
+}
 .settings-wrap {
-  width: 100%;
-  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  max-width: 1040px;
+  height: 100%;
+  margin: 0 auto;
+}
+.settings-tabs {
+  display: flex;
+  flex: none;
+  gap: 24px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--border-strong);
+  overflow-x: auto;
+}
+.settings-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 11px 5px 12px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+.settings-tabs button:hover {
+  color: var(--text);
+}
+.settings-tabs button[aria-current] {
+  color: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.settings-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.settings-panel {
+  overflow-y: auto;
+  margin-right: -14px;
+  padding: 18px 14px 24px 0;
 }
 .settings-section {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 18px 22px 10px;
-  margin-bottom: 14px;
+  border-radius: var(--radius);
+  padding: 16px 22px 6px;
+}
+.settings-section + .settings-section {
+  margin-top: 16px;
 }
 .settings-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
 }
 .settings-section h2 {
   font-size: 15px;
   margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
   font-weight: 650;
-}
-.settings-section h2 .section-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(47, 107, 255, 0.12);
-  color: var(--accent);
-  flex: none;
 }
 .settings-section .hint {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.65;
-  margin: 8px 0 0;
+  line-height: 1.6;
+  margin: 6px 0 12px;
 }
 .update-progress {
   margin-top: 8px;
@@ -1627,123 +1660,79 @@ textarea.input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 13px 0;
+  gap: 24px;
+  padding: 14px 0;
+  min-height: 66px;
+}
+.setting-row + .setting-row {
   border-top: 1px solid var(--border);
-  font-size: 13px;
-  margin-top: 8px;
-  flex-wrap: wrap;
 }
 .setting-label {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-width: 200px;
-  flex: 1;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.setting-label b {
-  font-weight: 600;
+.setting-label b,
+.content-option b {
+  font-size: 13px;
+  font-weight: 500;
 }
-.setting-label small {
+.setting-label small,
+.content-option span {
   color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.5;
 }
-.setting-control {
+.setting-row .select {
+  flex: none;
+  width: 156px;
+}
+.download-path {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.setting-control .value {
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.settings-block {
-  padding: 13px 0 12px;
-  border-top: 1px solid var(--border);
-  margin-top: 8px;
-}
-.settings-block .setting-label {
-  min-width: 0;
+  gap: 12px;
+  margin-top: 14px;
 }
 .path-box {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  max-width: min(720px, 56vw);
+  gap: 9px;
+  flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 11px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: 9px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  color: var(--text);
+  font-size: 13px;
+}
+.path-box svg {
+  flex: none;
+  color: var(--muted);
 }
 .path-box span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.path-box.empty {
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 12.5px;
-}
-.content-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px;
-  margin-top: 12px;
+  user-select: text;
 }
 .content-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
+  display: grid;
+  grid-template-columns: 16px 150px 1fr;
+  gap: 12px;
+  align-items: center;
+  min-height: 53px;
+  border-top: 1px solid var(--border);
   cursor: pointer;
-  user-select: none;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-}
-.content-option:hover {
-  border-color: var(--border-strong);
-}
-.content-option.checked {
-  border-color: rgba(47, 107, 255, 0.55);
-  background: rgba(47, 107, 255, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(47, 107, 255, 0.12);
 }
 .content-option input {
-  margin: 2px 0 0;
+  margin: 0;
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
-  flex: none;
   cursor: pointer;
-}
-.content-option b {
-  display: block;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-  line-height: 1.4;
-}
-.content-option small {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.5;
 }
 .segmented {
   display: inline-flex;
@@ -1861,40 +1850,28 @@ textarea.input {
   height: 34px;
   text-align: center;
 }
+.shortcut-group {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.shortcut-group h3 {
+  margin: 0 0 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
 .shortcut-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 8px;
-  margin-top: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 48px;
 }
 .shortcut-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  padding: 8px 10px 8px 12px;
-  font-size: 12.5px;
-  transition: border-color 0.15s ease;
-}
-.shortcut-row:hover {
-  border-color: var(--border-strong);
-}
-.shortcut-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.shortcut-group {
-  font-size: 10.5px;
-  color: var(--muted);
-  background: var(--panel-3);
-  border-radius: 999px;
-  padding: 2px 7px;
-  flex: none;
+  min-height: 36px;
+  font-size: 13px;
 }
 .key-btn {
   min-width: 98px;
@@ -1914,10 +1891,6 @@ textarea.input {
   border-color: var(--accent);
   color: var(--accent-soft);
 }
-.key-btn.capturing {
-  border-color: var(--accent);
-  color: var(--accent-soft);
-}
 .key-btn.recording {
   border-color: var(--accent);
   color: var(--accent);
@@ -1926,27 +1899,26 @@ textarea.input {
 }
 .diag-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-  padding-bottom: 8px;
-  font-size: 12px;
-  color: var(--text);
-}
-.diag-grid > div {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 24px;
+  margin: 4px 0 12px;
+  padding: 16px;
+  border-radius: 10px;
   background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  padding: 9px 12px;
+  font-size: 12px;
+  user-select: text;
   overflow-wrap: anywhere;
 }
+.diag-grid > div:last-child {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
 .diag-grid b {
-  display: block;
+  display: inline-block;
+  width: 80px;
   color: var(--muted);
   font-weight: 500;
-  font-size: 11px;
-  margin-bottom: 2px;
-  letter-spacing: 0.2px;
 }
 
 .ellipsis {

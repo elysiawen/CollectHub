@@ -2,6 +2,7 @@ import type { Account } from '../../shared/contracts'
 import { AppError } from '../errors'
 import { BaseStore, mapAccount } from './base-store'
 import type { StorageCommandMap } from './command-registry'
+import type { Inputs } from './protocol'
 
 export class AccountStore extends BaseStore {
   accounts(): Account[] {
@@ -83,14 +84,18 @@ export class AccountStore extends BaseStore {
     })
   }
 
-  bindAccount(input: {
-    accountId: string
-    remoteId: string
-    nickname: string
-    avatarUrl: string | null
-    verifiedAt: number
-  }): Account {
+  setAccountVerification(accountId: string, verifiedAt: number | null): number | null {
+    return this.tx(() => {
+      const previous = this.account(accountId).lastVerifiedAt
+      this.db.prepare('UPDATE accounts SET lastVerifiedAt=? WHERE id=?').run(verifiedAt, accountId)
+      return previous
+    })
+  }
+
+  bindAccount(input: Inputs['bindAccount']): Account {
     const account = this.account(input.accountId)
+    if (input.expectedVerifiedAt !== undefined && input.expectedVerifiedAt !== account.lastVerifiedAt)
+      throw new AppError('CANCELLED', '登录状态已变化，本次资料刷新已取消。')
     if (account.remoteId && account.remoteId !== input.remoteId)
       throw new AppError('IDENTITY_MISMATCH', '当前登录的账号不是这个账号，请切换回原账号后重试。')
     const duplicate = this.row(
@@ -140,6 +145,7 @@ export function accountCommands(store: AccountStore): StorageCommandMap {
     createAccount: (input) => store.createAccount(input),
     renameAccount: (input) => store.renameAccount(input),
     deleteAccount: (input) => store.deleteAccount(input),
+    setAccountVerification: (input) => store.setAccountVerification(input.accountId, input.verifiedAt),
     bindAccount: (input) => store.bindAccount(input),
     orphanSettingsClean: (input) => store.orphanSettingsClean(input)
   }

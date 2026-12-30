@@ -142,7 +142,15 @@ export interface Inputs {
   createAccount: { id: string; platform: string; name: string; now: number }
   renameAccount: { accountId: string; name: string }
   deleteAccount: { accountId: string }
-  bindAccount: { accountId: string; remoteId: string; nickname: string; avatarUrl: string | null; verifiedAt: number }
+  setAccountVerification: { accountId: string; verifiedAt: number | null }
+  bindAccount: {
+    accountId: string
+    remoteId: string
+    nickname: string
+    avatarUrl: string | null
+    verifiedAt: number
+    expectedVerifiedAt?: number
+  }
   account: { accountId: string }
   preferences: undefined
   updatePreferences: PreferencesUpdate
@@ -351,6 +359,7 @@ export interface Replies {
   createAccount: Account
   renameAccount: Account
   deleteAccount: null
+  setAccountVerification: number | null
   bindAccount: Account
   account: Account
   preferences: AppPreferences

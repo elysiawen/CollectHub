@@ -21,6 +21,7 @@ import {
   type Snapshot
 } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
+import { useLocalCoverMode, type LocalCoverMode } from '../uiPrefs'
 import {
   fileKindLabel,
   formatBytes,
@@ -45,7 +46,7 @@ import {
 import type { QueueEntry } from './Player'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
-const PAGE_SIZE = 48
+const PAGE_SIZE = 50
 const SORT_OPTIONS: SortOption[] = [
   { value: 'downloaded', label: '按下载时间' },
   { value: 'published', label: '按发布时间' }
@@ -66,6 +67,7 @@ type LocalMenu = { x: number; y: number; item: DownloadItemInfo }
 const LocalWorkCard = memo(function LocalWorkCard(props: {
   item: DownloadItemInfo
   libraryId?: string
+  coverMode: LocalCoverMode
   selected: boolean
   selecting: boolean
   toggle: (item: DownloadItemInfo) => void
@@ -81,7 +83,9 @@ const LocalWorkCard = memo(function LocalWorkCard(props: {
   return (
     <MediaCard
       coverUrl={item.coverUrl}
-      localCover={props.libraryId ? { libraryId: props.libraryId, updatedAt: item.updatedAt } : undefined}
+      localCover={props.libraryId
+        ? { libraryId: props.libraryId, updatedAt: item.updatedAt, mode: props.coverMode }
+        : undefined}
       mediaType={item.mediaType}
       isLive={item.isLive}
       title={item.title}
@@ -133,6 +137,7 @@ export function LocalLibraryPage(props: {
   lockedAccount?: LockedLocalAccount | null
 }) {
   const { snapshot, notify, onPlay, lockedAccount = null } = props
+  const coverMode = useLocalCoverMode()
   const viewKey = lockedAccount ? `local:${lockedAccount.id}` : 'local'
   const [folders, setFolders] = useState<DownloadFolder[]>([])
   const [folderId, setFolderId] = useState<number | null>(
@@ -728,6 +733,7 @@ export function LocalLibraryPage(props: {
           <LocalWorkCard
             item={item}
             libraryId={data?.libraryId}
+            coverMode={coverMode}
             selected={selection.has(keyOf(item))}
             selecting={multiSelect}
             toggle={toggle}

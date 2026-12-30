@@ -1,28 +1,54 @@
 import ThumbnailWorker from './worker?sharedworker'
+import { readLocalCoverConcurrency, subscribeLocalCoverConcurrency } from '../uiPrefs'
+
+export type CoverSize = number | 'original'
 
 export interface ThumbnailRequest {
   key: string
+  requestId: number
   source: string
-  width: number
+  width: CoverSize
+  priority: 0 | 1
+}
+
+export type ThumbnailMessage = ThumbnailRequest | { concurrency: number } | {
+  key: string
+  requestId: number
   priority: 0 | 1 | null
 }
 
 type Listener = (image: Blob | null) => void
-const pending = new Map<string, Set<Listener>>()
+type Pending = { request: ThumbnailRequest; listeners: Map<Listener, boolean> }
+const pending = new Map<string, Pending>()
+let nextRequestId = 0
 let worker: SharedWorker | undefined
 
 function finish(key: string, image: Blob | null): void {
-  const listeners = pending.get(key)
+  const entry = pending.get(key)
+  if (!entry) return
   pending.delete(key)
-  if (listeners) for (const listener of listeners) listener(image)
+  for (const listener of entry.listeners.keys()) listener(image)
 }
 
 function connect(): MessagePort {
   if (!worker) {
     worker = new ThumbnailWorker()
-    worker.port.onmessage = ({ data }) => finish(data.key, data.image)
+    const { port } = worker
+    port.onmessage = ({ data }) => {
+      // A cancelled request may already have a response in transit.
+      if (pending.get(data.key)?.request.requestId === data.requestId) finish(data.key, data.image)
+    }
+    let concurrency = readLocalCoverConcurrency()
+    port.postMessage({ concurrency })
+    const unsubscribe = subscribeLocalCoverConcurrency(() => {
+      const next = readLocalCoverConcurrency()
+      if (next === concurrency) return
+      concurrency = next
+      port.postMessage({ concurrency })
+    })
     worker.onerror = () => {
-      worker?.port.close()
+      unsubscribe()
+      port.close()
       worker = undefined
       for (const key of pending.keys()) finish(key, null)
     }
@@ -30,20 +56,53 @@ function connect(): MessagePort {
   return worker.port
 }
 
-export function requestThumbnail(source: string, width: number, visible: boolean, listener: Listener) {
-  const key = source + '#' + width
-  const request: ThumbnailRequest = { key, source, width, priority: visible ? 0 : 1 }
-  const listeners = pending.get(key) ?? new Set<Listener>()
-  listeners.add(listener)
-  pending.set(key, listeners)
-  try {
-    connect().postMessage(request)
-  } catch {
-    finish(key, null)
-  }
-  return () => {
-    if (!listeners.delete(listener) || listeners.size || pending.get(key) !== listeners) return
+function updatePriority(entry: Pending): void {
+  const { request, listeners } = entry
+  const { key, requestId } = request
+  if (pending.get(key) !== entry) return
+  if (!listeners.size) {
     pending.delete(key)
-    worker?.port.postMessage({ ...request, priority: null })
+    worker?.port.postMessage({ key, requestId, priority: null })
+    return
+  }
+  const priority = Array.from(listeners.values()).includes(true) ? 0 : 1
+  if (request.priority === priority) return
+  request.priority = priority
+  worker?.port.postMessage({ key, requestId, priority })
+}
+
+export function requestThumbnail(
+  source: string,
+  width: CoverSize,
+  visible: boolean,
+  listener: Listener
+) {
+  const key = source + '#' + width
+  const existing = pending.get(key)
+  const entry: Pending = existing ?? {
+    request: { key, source, width, requestId: ++nextRequestId, priority: visible ? 0 : 1 },
+    listeners: new Map()
+  }
+  entry.listeners.set(listener, visible)
+  if (existing) {
+    updatePriority(entry)
+  } else {
+    pending.set(key, entry)
+    try {
+      connect().postMessage(entry.request)
+    } catch {
+      finish(key, null)
+    }
+  }
+  return {
+    cancel() {
+      entry.listeners.delete(listener)
+      updatePriority(entry)
+    },
+    setVisible(next: boolean) {
+      if (!entry.listeners.has(listener)) return
+      entry.listeners.set(listener, next)
+      updatePriority(entry)
+    }
   }
 }

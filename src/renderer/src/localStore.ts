@@ -10,11 +10,12 @@ export function readLocal<T>(key: string, fallback: T): T {
   }
 }
 
-export function writeLocal(key: string, value: unknown): void {
+export function writeLocal(key: string, value: unknown): boolean {
   try {
     window.localStorage.setItem(PREFIX + key, JSON.stringify(value))
+    return true
   } catch {
-    /* localStorage 不可用或空间不足时忽略 */
+    return false
   }
 }
 

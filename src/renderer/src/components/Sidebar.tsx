@@ -94,6 +94,7 @@ export function Sidebar(props: {
           {accounts.map((account) => {
             const open = expandedAccounts.has(account.id)
             const active = account.id === activeAccountId
+            const loginHint = !account.remoteId ? '未登录' : account.lastVerifiedAt === null ? '待登录' : ''
             const displayName = account.nickname || account.name
             return (
               <div
@@ -105,7 +106,7 @@ export function Sidebar(props: {
                   className={`account-toggle ${open ? 'open' : ''} ${active ? 'active' : ''}`}
                   onClick={() => props.onToggleAccount(account.id)}
                   title={`${platformLabel(account.platform)} · ${displayName}${
-                    account.remoteId ? '' : '（未登录）'
+                    loginHint ? `（${loginHint}）` : ''
                   }`}
                 >
                   <GripVertical size={13} className="drag-grip" aria-hidden />
@@ -113,7 +114,7 @@ export function Sidebar(props: {
                   <span className="account-name ellipsis">
                     {platformLabel(account.platform)} · {displayName}
                   </span>
-                  {!account.remoteId ? <span className="account-unlogged" title="未登录" /> : null}
+                  {loginHint ? <span className="account-unlogged" title={loginHint} /> : null}
                   <ChevronRight size={14} className="chevron" />
                 </button>
                 {open ? (
