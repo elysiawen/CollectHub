@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads'
+import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, rmSync, rmdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { LOCAL_STORAGE_METHODS, type Inputs, type Replies } from './protocol'
@@ -93,6 +94,11 @@ export class Database {
   private local: WorkerDatabase | null = null
   private localFile: string | null = null
   private localRoot: string | null = null
+  private libraryId = ''
+
+  get localLibraryId(): string {
+    return this.libraryId
+  }
 
   constructor(file: string) {
     this.main = new WorkerDatabase(file, 'online')
@@ -120,10 +126,12 @@ export class Database {
     }
     this.local = worker
     this.localFile = absolute
+    this.libraryId = randomUUID()
   }
 
   private async closeLocal(): Promise<void> {
     const worker = this.local
+    this.libraryId = ''
     this.local = null
     this.localFile = null
     if (worker) await worker.close().catch(() => undefined)

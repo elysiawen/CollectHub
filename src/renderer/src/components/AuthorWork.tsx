@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { LocalThumbnail } from './LocalThumbnail'
 import { Check, CircleCheck, Ellipsis, Images, Play, ScanLine } from 'lucide-react'
 import type { DownloadItemInfo, Work } from '../../../shared/contracts'
 import { formatDate, formatDuration, itemStatusLabel, workTypeLabel } from '../format'
 
 export function AuthorWork(props: {
   entry: Work | DownloadItemInfo
+  libraryId?: string
   selecting: boolean
   selected: boolean
   onClick: () => void
@@ -13,6 +15,9 @@ export function AuthorWork(props: {
   const { entry, selected, selecting, onMenu } = props
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const local = 'workId' in entry ? entry : null
+  const coverKey = local && props.libraryId
+    ? [props.libraryId, local.coverUrl, local.updatedAt].join(':')
+    : entry.coverUrl
   const pending = local && local.status !== 'completed'
   const type = workTypeLabel(entry.mediaType, entry.isLive)
   const video = entry.mediaType === 'video'
@@ -35,7 +40,14 @@ export function AuthorWork(props: {
         aria-pressed={selecting ? selected : undefined}
       >
         <span className="author-cover">
-          {entry.coverUrl && entry.coverUrl !== failedUrl ? (
+          {local?.coverUrl && props.libraryId && coverKey !== failedUrl ? (
+            <LocalThumbnail
+              url={local.coverUrl}
+              libraryId={props.libraryId}
+              updatedAt={local.updatedAt}
+              onError={() => setFailedUrl(coverKey)}
+            />
+          ) : entry.coverUrl && coverKey !== failedUrl ? (
             <img
               src={entry.coverUrl}
               alt=""

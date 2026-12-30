@@ -298,6 +298,29 @@ describe('local library split storage', () => {
     })
   })
 
+  it('keeps year choices across pages and refreshes them after changes from either connection', () => {
+    const file = join(tempDir(), 'local-library.db')
+    const store = openLocal(file)
+    const query = (offset: number, year: number | null = null) => store.call('downloadQuery', {
+      scope: 'downloads', search: '', mediaType: 'all', year, month: null,
+      sort: 'published', sortDir: 'desc', offset, limit: 1
+    })
+    const external = new DatabaseSync(file)
+    try {
+      external.exec(`INSERT INTO local_items(platform,workId,status,createdAt,updatedAt,publishedAt)
+        VALUES ('pixiv','1','completed',1,1,1700000000), ('pixiv','2','completed',2,2,1650000000)`)
+      expect(query(0).years).toEqual([2023, 2022])
+      expect(query(1).items[0]?.workId).toBe('2')
+      expect(query(0, 2022).years).toEqual([2023, 2022])
+      external.exec(`UPDATE local_items SET publishedAt=1580000000 WHERE workId='2'`)
+      expect(query(1).years).toEqual([2023, 2020])
+      store.call('downloadDeleteItem', { platform: 'pixiv', workId: '1' })
+      expect(query(0).years).toEqual([2020])
+    } finally {
+      external.close()
+    }
+  })
+
   it('migrates local databases to add account snapshots', () => {
     const sourceFile = join(tempDir(), 'local-library.db')
     const source = openLocal(sourceFile)

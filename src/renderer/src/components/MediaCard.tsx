@@ -1,9 +1,11 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import { Check, Image as ImageIcon, Play, Video } from 'lucide-react'
 import { formatDate, formatDuration, workTypeLabel } from '../format'
+import { LocalThumbnail } from './LocalThumbnail'
 
 export function MediaCard(props: {
   coverUrl: string | null
+  localCover?: { libraryId: string; updatedAt: number }
   mediaType: 'video' | 'gallery'
   isLive: boolean
   title: string
@@ -21,7 +23,10 @@ export function MediaCard(props: {
   children?: ReactNode
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const showCover = !!props.coverUrl && props.coverUrl !== failedUrl
+  const coverKey = props.localCover
+    ? [props.localCover.libraryId, props.coverUrl, props.localCover.updatedAt].join(':')
+    : props.coverUrl
+  const showCover = !!props.coverUrl && coverKey !== failedUrl
   const duration = formatDuration(props.durationMs ?? null)
   return (
     <div
@@ -31,7 +36,13 @@ export function MediaCard(props: {
       title={props.selecting ? '点击选择作品' : props.title || '未命名作品'}
     >
       <div className="media-cover">
-        {showCover ? (
+        {showCover && props.localCover && props.coverUrl ? (
+          <LocalThumbnail
+            {...props.localCover}
+            url={props.coverUrl}
+            onError={() => setFailedUrl(coverKey)}
+          />
+        ) : showCover ? (
           <img
             src={props.coverUrl ?? undefined}
             alt=""

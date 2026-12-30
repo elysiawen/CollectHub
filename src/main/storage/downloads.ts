@@ -85,9 +85,14 @@ function mapFile(row: Row, resolvePath?: PathResolver): DownloadFileInfo {
   }
 }
 
-const localCoverFileSql = `(SELECT f.id FROM local_files f
-  WHERE f.platform=d.platform AND f.workId=d.workId AND f.status='completed' AND f.kind IN ('cover','image')
-  ORDER BY CASE f.kind WHEN 'cover' THEN 0 ELSE 1 END, f.indexNo ASC, f.id ASC LIMIT 1)`
+// local_files_key already orders each kind by indexNo. Look for an image only
+// when there is no completed cover, without sorting every file in a gallery.
+function firstFile(kind: 'cover' | 'image'): string {
+  return `(SELECT f.id FROM local_files f WHERE f.platform=d.platform AND f.workId=d.workId
+    AND f.kind='${kind}' AND f.status='completed' ORDER BY f.indexNo LIMIT 1)`
+}
+
+const localCoverFileSql = `COALESCE(${firstFile('cover')}, ${firstFile('image')})`
 
 function mapItem(row: Row, resolveDir?: (row: Row) => string | null): DownloadItemInfo {
   const localCoverId = row.localCoverFileId
@@ -131,6 +136,7 @@ function mapItem(row: Row, resolveDir?: (row: Row) => string | null): DownloadIt
 
 export class DownloadStore {
   private downloadRoot: string | null = null
+  private yearCache?: { key: string; years: number[] }
 
   constructor(
     private readonly db: DatabaseSync,
@@ -703,6 +709,23 @@ export class DownloadStore {
       .map((item) => `${item.platform}:${item.workId}`)
   }
 
+  private publicationYears(clauses: string[], params: (string | number)[]): number[] {
+    // Pagination, sort direction and the selected year/month don't affect the choices.
+    // total_changes tracks this connection, data_version tracks other writers.
+    const version = this.db
+      .prepare('SELECT total_changes() AS changes, data_version FROM pragma_data_version')
+      .get()
+    const key = JSON.stringify([version, clauses, params])
+    if (this.yearCache?.key === key) return this.yearCache.years
+    const where = [...clauses, validYear].join(' AND ')
+    const rows = this.db.prepare(
+      `SELECT DISTINCT ${publicationYear} AS y FROM local_items d WHERE ${where} ORDER BY y DESC`
+    ).all(...params)
+    const years = rows.map((row) => Number(row.y))
+    this.yearCache = { key, years }
+    return years
+  }
+
   query(input: Query): DownloadPage {
     const clauses: string[] = []
     const params: (string | number)[] = []
@@ -734,6 +757,7 @@ export class DownloadStore {
     }
     if (input.mediaType === 'video') clauses.push("d.mediaType='video'")
     if (input.mediaType === 'gallery') clauses.push("d.mediaType='gallery'")
+    const years = this.publicationYears(clauses, params)
     if (input.year === 'unknown') clauses.push(`NOT (${validYear})`)
     else if (typeof input.year === 'number') {
       clauses.push(`${publicationYear}=?`)
@@ -757,42 +781,6 @@ export class DownloadStore {
         `SELECT d.*, ${localCoverFileSql} AS localCoverFileId FROM local_items d ${where} ORDER BY ${order} LIMIT ? OFFSET ?`
       )
       .all(...params, input.limit, input.offset) as Row[]
-    const yearClauses: string[] = []
-    const yearParams: (string | number)[] = []
-    if (input.folderId) {
-      yearClauses.push(
-        'EXISTS(SELECT 1 FROM local_members m WHERE m.platform=d.platform AND m.workId=d.workId AND m.folderId=?)'
-      )
-      yearParams.push(input.folderId)
-    }
-    if (input.platform) {
-      yearClauses.push('d.platform=?')
-      yearParams.push(input.platform)
-    }
-    if (input.accountId) {
-      yearClauses.push('d.sourceAccountId=?')
-      yearParams.push(input.accountId)
-    }
-    if (input.search.trim()) {
-      yearClauses.push("(d.title LIKE ? ESCAPE '\\' OR d.author LIKE ? ESCAPE '\\')")
-      const like = `%${escapeLike(input.search.trim())}%`
-      yearParams.push(like, like)
-    }
-    if (input.authorId) {
-      yearClauses.push('d.authorId=?')
-      yearParams.push(input.authorId)
-    } else if (input.author) {
-      yearClauses.push('d.author=?')
-      yearParams.push(input.author)
-    }
-    if (input.mediaType === 'video') yearClauses.push("d.mediaType='video'")
-    if (input.mediaType === 'gallery') yearClauses.push("d.mediaType='gallery'")
-    const yearWhere = [...yearClauses, validYear].join(' AND ')
-    const years = (
-      this.db
-        .prepare(`SELECT DISTINCT ${publicationYear} AS y FROM local_items d WHERE ${yearWhere} ORDER BY y DESC`)
-        .all(...yearParams) as Row[]
-    ).map((row) => Number(row.y))
     return {
       items: rows.map((row) => mapItem(row, (source) => this.itemDirPath(source))),
       total,

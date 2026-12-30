@@ -17,7 +17,7 @@ import type { AuthorTarget } from '../shared/contracts'
 import { Database } from './storage/client'
 import { Application } from './application'
 import { AppError, publicError } from './errors'
-import { isHeicFile } from './download/heic'
+import { isHeicFile, isHeicHeader } from './download/heic'
 import { decodeHeicInWorker } from './download/heic-preview'
 import { UpdateService } from './updater'
 import { CHROME_USER_AGENT } from './platforms/user-agent'
@@ -206,11 +206,36 @@ async function serveLocalFile(
   return new Response(stream, { status: 200, headers })
 }
 
+// The shared worker revalidates a cached thumbnail without reading the source again.
+async function thumbnailSource(db: Database, url: URL, signal: AbortSignal): Promise<Response> {
+  const match = /^\/thumbnail\/([\da-f-]+)\/(\d{1,12})$/.exec(url.pathname)
+  if (!match || match[1] !== db.localLibraryId) return new Response(null, { status: 404 })
+  const file = await db.call('downloadFileById', { fileId: Number(match[2]) })
+  if (!file || file.status !== 'completed' || (file.kind !== 'image' && file.kind !== 'cover'))
+    return new Response(null, { status: 404 })
+  const stats = await fs.stat(file.filePath)
+  const version = [stats.mtimeMs, stats.ctimeMs, stats.size].join('-')
+  const headers = new Headers({ 'Cache-Control': 'no-store', 'X-File-Version': version })
+  if (devServerUrl) {
+    headers.set('Access-Control-Allow-Origin', new URL(devServerUrl).origin)
+    headers.set('Access-Control-Expose-Headers', 'X-File-Version')
+  }
+  if (url.searchParams.get('known') === version) return new Response(null, { status: 204, headers })
+  const bytes = await fs.readFile(file.filePath, { signal })
+  const heic = isHeicHeader(bytes)
+  const image = heic ? await decodeHeicInWorker(bytes) : bytes
+  const jpeg = image[0] === 0xff && image[1] === 0xd8
+  headers.set('Content-Type', jpeg ? 'image/jpeg' : 'application/octet-stream')
+  headers.set('X-Content-Type-Options', 'nosniff')
+  return new Response(new Uint8Array(image), { headers })
+}
+
 function registerProtocol(db: Database): void {
   protocol.handle('collecthub', async (request) => {
     try {
       const url = new URL(request.url)
       if (url.hostname === 'ui') {
+        if (url.pathname.startsWith('/thumbnail/')) return await thumbnailSource(db, url, request.signal)
         let pathname = decodeURIComponent(url.pathname)
         if (pathname === '/' || pathname === '') pathname = '/index.html'
         const target = resolve(rendererDir, '.' + pathname)
@@ -226,6 +251,8 @@ function registerProtocol(db: Database): void {
       if (url.hostname === 'local') {
         const idText = url.pathname.replace(/^\/+/, '')
         if (!/^\d{1,12}$/.test(idText)) return new Response('Not found', { status: 404 })
+        const libraryId = url.searchParams.get('library')
+        if (libraryId && libraryId !== db.localLibraryId) return new Response(null, { status: 404 })
         const file = await db.call('downloadFileById', { fileId: Number(idText) })
         if (!file || file.status !== 'completed' || !file.filePath)
           return new Response('Not found', { status: 404 })

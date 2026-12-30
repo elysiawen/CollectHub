@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Download,
   Folder,
@@ -61,6 +61,64 @@ function keyOf(item: { platform: string; workId: string }): string {
   return `${item.platform}:${item.workId}`
 }
 
+type LocalMenu = { x: number; y: number; item: DownloadItemInfo }
+
+const LocalWorkCard = memo(function LocalWorkCard(props: {
+  item: DownloadItemInfo
+  libraryId?: string
+  selected: boolean
+  selecting: boolean
+  toggle: (item: DownloadItemInfo) => void
+  play: (item: DownloadItemInfo) => void
+  openAuthor: (item: DownloadItemInfo) => void
+  setMenu: (menu: LocalMenu) => void
+}) {
+  const { item } = props
+  const pct =
+    item.totalBytes > 0
+      ? Math.max(0, Math.min(100, (item.downloadedBytes / item.totalBytes) * 100))
+      : 0
+  return (
+    <MediaCard
+      coverUrl={item.coverUrl}
+      localCover={props.libraryId ? { libraryId: props.libraryId, updatedAt: item.updatedAt } : undefined}
+      mediaType={item.mediaType}
+      isLive={item.isLive}
+      title={item.title}
+      author={item.author}
+      publishedAt={item.publishedAt}
+      durationMs={item.durationMs}
+      selected={props.selected}
+      selecting={props.selecting}
+      onToggle={() => props.toggle(item)}
+      onOpen={() => void props.play(item)}
+      onAuthorClick={() => props.openAuthor(item)}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        props.setMenu({ x: event.clientX, y: event.clientY, item })
+      }}
+      overlay={
+        item.status !== 'completed' ? (
+          <span className={`status-pill status-${item.status}`}>
+            {itemStatusLabel(item.status)}
+          </span>
+        ) : null
+      }
+    >
+      {item.status !== 'completed' && item.totalFiles > 0 ? (
+        <div className="progress">
+          <span style={{ width: `${pct}%` }} />
+        </div>
+      ) : null}
+      {item.errorReason ? (
+        <div className="media-meta dl-error" title={item.errorReason}>
+          <span className="media-author">{item.errorReason}</span>
+        </div>
+      ) : null}
+    </MediaCard>
+  )
+})
+
 export interface LockedLocalAccount {
   id: string
   platform: string
@@ -91,7 +149,7 @@ export function LocalLibraryPage(props: {
   const [selection, setSelection] = useState<Set<string>>(new Set())
   const [multiSelect, setMultiSelect] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number; item: DownloadItemInfo } | null>(null)
+  const [menu, setMenu] = useState<LocalMenu | null>(null)
   const pageRef = useRef<HTMLDivElement>(null)
 
   const [detail, setDetail] = useState<DownloadItemDetail | null>(null)
@@ -174,7 +232,17 @@ export function LocalLibraryPage(props: {
             return
           }
         }
-        setRawData(page)
+        setRawData((previous) => {
+          if (!previous || previous.libraryId !== page.libraryId) return page
+          const existing = new Map(previous.items.map((item) => [keyOf(item), item]))
+          const items = page.items.map((item) => {
+            const old = existing.get(keyOf(item))
+            if (!old) return item
+            const keys = Object.keys(item) as (keyof DownloadItemInfo)[]
+            return keys.every((field) => old[field] === item[field]) ? old : item
+          })
+          return { ...page, items }
+        })
         setDataIdentity(requestedIdentity)
       })
       .catch((error) => {
@@ -227,10 +295,17 @@ export function LocalLibraryPage(props: {
     }
   }
 
-  const openAuthor = (item: DownloadItemInfo) => {
-    const platformAccounts = snapshot.accounts.filter((account) => account.platform === item.platform)
+  // Background task snapshots replace the accounts array even when only progress changed.
+  const latestSnapshot = useRef(snapshot)
+  useLayoutEffect(() => {
+    latestSnapshot.current = snapshot
+  }, [snapshot])
+
+  const openAuthor = useCallback((item: DownloadItemInfo) => {
+    const current = latestSnapshot.current
+    const platformAccounts = current.accounts.filter((account) => account.platform === item.platform)
     const activeAccountId =
-      platformAccounts.find((account) => account.id === snapshot.activeAccountId)?.id ?? null
+      platformAccounts.find((account) => account.id === current.activeAccountId)?.id ?? null
     const sourceAccountId =
       item.sourceAccountId && platformAccounts.some((account) => account.id === item.sourceAccountId)
         ? item.sourceAccountId
@@ -245,7 +320,7 @@ export function LocalLibraryPage(props: {
       accountId,
       tab: 'local'
     }).catch((error) => notify(errorMessage(error), 'error'))
-  }
+  }, [notify])
 
   const openDownloadRoot = async () => {
     try {
@@ -284,7 +359,7 @@ export function LocalLibraryPage(props: {
     }
   }
 
-  const queryLocalItems = async (): Promise<DownloadItemInfo[]> => {
+  const queryLocalItems = useCallback(async (): Promise<DownloadItemInfo[]> => {
     const items: DownloadItemInfo[] = []
     let nextOffset = 0
     while (true) {
@@ -300,9 +375,9 @@ export function LocalLibraryPage(props: {
       if (!page.items.length || nextOffset >= page.total) break
     }
     return items
-  }
+  }, [folderId, filters])
 
-  const playLocalItem = async (item: DownloadItemInfo) => {
+  const playLocalItem = useCallback(async (item: DownloadItemInfo) => {
     try {
       const loaded = await call('downloadItem', { platform: item.platform, workId: item.workId })
       const playable = loaded.files.some(
@@ -352,7 +427,7 @@ export function LocalLibraryPage(props: {
     } catch (error) {
       notify(errorMessage(error), 'error')
     }
-  }
+  }, [notify, onPlay, queryLocalItems])
 
   const redownload = async (items: DownloadItemInfo[]) => {
     if (lockedAccount?.archived) {
@@ -423,7 +498,7 @@ export function LocalLibraryPage(props: {
     setBusy(null)
   }
 
-  const toggle = (item: DownloadItemInfo) => {
+  const toggle = useCallback((item: DownloadItemInfo) => {
     const key = keyOf(item)
     setSelection((previous) => {
       const next = new Set(previous)
@@ -431,7 +506,7 @@ export function LocalLibraryPage(props: {
       else next.add(key)
       return next
     })
-  }
+  }, [])
 
   const pageItems = data?.items ?? []
   const allSelected = pageItems.length > 0 && pageItems.every((item) => selection.has(keyOf(item)))
@@ -542,7 +617,7 @@ export function LocalLibraryPage(props: {
 
   return (
     <div
-      className="page"
+      className="page local-library"
       ref={pageRef}
       onScroll={(event) => writeViewState(viewKey, { scrollTop: event.currentTarget.scrollTop })}
     >
@@ -649,51 +724,18 @@ export function LocalLibraryPage(props: {
           setSelection(new Set())
           writeViewState(viewKey, { offset: next, scrollTop: 0 })
         }}
-        renderItem={(item) => {
-          const key = keyOf(item)
-          const pct =
-            item.totalBytes > 0
-              ? Math.max(0, Math.min(100, (item.downloadedBytes / item.totalBytes) * 100))
-              : 0
-          return (
-            <MediaCard
-              coverUrl={item.coverUrl}
-              mediaType={item.mediaType}
-              isLive={item.isLive}
-              title={item.title}
-              author={item.author}
-              publishedAt={item.publishedAt}
-              durationMs={item.durationMs}
-              selected={selection.has(key)}
-              selecting={multiSelect}
-              onToggle={() => toggle(item)}
-              onOpen={() => void playLocalItem(item)}
-              onAuthorClick={() => openAuthor(item)}
-              onContextMenu={(event) => {
-                event.preventDefault()
-                setMenu({ x: event.clientX, y: event.clientY, item })
-              }}
-              overlay={
-                item.status !== 'completed' ? (
-                  <span className={`status-pill status-${item.status}`}>
-                    {itemStatusLabel(item.status)}
-                  </span>
-                ) : null
-              }
-            >
-              {item.status !== 'completed' && item.totalFiles > 0 ? (
-                <div className="progress">
-                  <span style={{ width: `${pct}%` }} />
-                </div>
-              ) : null}
-              {item.errorReason ? (
-                <div className="media-meta dl-error" title={item.errorReason}>
-                  <span className="media-author">{item.errorReason}</span>
-                </div>
-              ) : null}
-            </MediaCard>
-          )
-        }}
+        renderItem={(item) => (
+          <LocalWorkCard
+            item={item}
+            libraryId={data?.libraryId}
+            selected={selection.has(keyOf(item))}
+            selecting={multiSelect}
+            toggle={toggle}
+            play={playLocalItem}
+            openAuthor={openAuthor}
+            setMenu={setMenu}
+          />
+        )}
         empty={
           <EmptyState
             icon={<Download size={32} />}

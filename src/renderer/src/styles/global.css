@@ -907,6 +907,22 @@ textarea.input {
   box-shadow: var(--shadow);
   background: var(--card-hover);
 }
+.local-library .media-card {
+  contain: layout paint;
+  transition: border-color 0.12s ease;
+}
+.local-library .media-card:hover:not(.selected) {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--accent);
+}
+.local-library .media-card.selected:hover {
+  transform: none;
+  box-shadow: 0 0 0 2px rgba(47, 107, 255, 0.24);
+}
+.local-library .media-card :is(.tag, .status-pill) {
+  backdrop-filter: none;
+}
 .media-card.selected {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(47, 107, 255, 0.24);

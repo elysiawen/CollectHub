@@ -262,6 +262,7 @@ export interface LibraryPage {
 }
 
 export interface DownloadPage {
+  libraryId?: string
   items: DownloadItemInfo[]
   total: number
   years: number[]

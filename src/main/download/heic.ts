@@ -14,6 +14,11 @@ const HEIC_BRANDS = new Set([
   'msf1'
 ])
 
+export function isHeicHeader(header: Buffer): boolean {
+  return header.length >= 12 && header.toString('ascii', 4, 8) === 'ftyp' &&
+    HEIC_BRANDS.has(header.toString('ascii', 8, 12).toLowerCase())
+}
+
 /** Checks the ISO-BMFF ftyp brand to detect HEIC/HEIF files by content. */
 export async function isHeicFile(filePath: string): Promise<boolean> {
   let handle: Awaited<ReturnType<typeof fs.open>> | null = null
@@ -21,9 +26,7 @@ export async function isHeicFile(filePath: string): Promise<boolean> {
     handle = await fs.open(filePath, 'r')
     const header = Buffer.alloc(12)
     const { bytesRead } = await handle.read(header, 0, 12, 0)
-    if (bytesRead < 12) return false
-    if (header.toString('ascii', 4, 8) !== 'ftyp') return false
-    return HEIC_BRANDS.has(header.toString('ascii', 8, 12).toLowerCase())
+    return bytesRead === 12 && isHeicHeader(header)
   } catch {
     return false
   } finally {

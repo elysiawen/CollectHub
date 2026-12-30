@@ -634,6 +634,7 @@ export function AuthorPage(props: {
             const key = 'workId' in entry ? keyOfItem(entry) : keyOfWork(entry)
             return (
               <AuthorWork
+                libraryId={localData?.libraryId}
                 entry={entry}
                 selected={selection.has(key)}
                 selecting={multiSelect}

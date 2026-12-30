@@ -400,7 +400,7 @@ export function App() {
     }
   }
 
-  const openPlayer = async (entries: QueueEntry[], startIndex: number) => {
+  const openPlayer = useCallback(async (entries: QueueEntry[], startIndex: number) => {
     if (!entries.length) return
     const maxQueue = 2000
     let queue = entries
@@ -427,7 +427,7 @@ export function App() {
     } catch (error) {
       notify(errorMessage(error), 'error')
     }
-  }
+  }, [notify])
 
   const cancelAuth = async () => {
     try {

@@ -783,8 +783,11 @@ export class Application {
         await db.call('interactionClearTasks', undefined)
         this.notify()
         return null
-      case 'downloadQuery':
-        return db.call('downloadQuery', input)
+      case 'downloadQuery': {
+        const libraryId = db.localLibraryId
+        const page = await db.call('downloadQuery', input)
+        return { ...page, libraryId }
+      }
       case 'downloadItem': {
         const detail = await db.call('downloadItemDetail', {
           platform: input.platform,
