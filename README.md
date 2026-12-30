@@ -24,7 +24,7 @@ Built with **Electron 38 + React 19 + TypeScript + SQLite**.
 - **Local library**
   - One shared local library across accounts, with platform/account filters, folders, multi-select, delete, and re-download.
   - Works in progress or downloaded works can be played locally without relying on the platform.
-  - Local library data lives in its own database inside the download directory, so it can travel with your files or be re-imported directly from the Local Library page.
+  - Local library data lives in its own database inside the download directory, so it can travel with your files or be restored by selecting its folder in Settings.
 - **Author pages**
   - Click an author's name to see their profile and the works you've collected or downloaded. The window follows the app's light or dark theme and shows an ink-wash landscape when the author has no banner.
   - Open a profile from Likes or Favorites to see **Collected works** (已采集) for the current account. Open it from the Local Library to start on **Local downloads** (本地作品), with collected works scoped to all accounts on that platform.
@@ -193,7 +193,7 @@ CollectHub keeps online account data and the local library in two separate SQLit
   - Paths are stored relative to the download root (for example `pixiv/55758315/146353632`); absolute paths are resolved at runtime by joining the configured download root.
   - Before a download root is chosen, it is stored under `<Electron userData>/local-library/local-library.db` and automatically moves into the download root once a root is selected.
   - Copying the download folder to another computer lets CollectHub pick up the local library automatically after selecting the same download root.
-  - You can also use **Local Library → Import Local Library** to choose a `local-library.db` file and restore the file records; relative paths follow whichever download root is currently configured.
+  - Selecting a download folder in **Settings → 下载根目录** reads the existing `local-library.db` in that folder when present, or creates a new local library there when none exists.
 - **Interface preferences** live in the app's `localStorage`. These include the theme, close-to-tray behavior, author profile lookup setting, playback defaults, volume, and keyboard shortcuts.
 - Browser sessions: `<Electron userData>/Partitions/collecthub-<accountId>`
 - Downloaded files: user-selected download root, organized by platform / author / work (for example `xhs/<authorId>/<workId>`; the database platform id for Xiaohongshu is `xhs`).

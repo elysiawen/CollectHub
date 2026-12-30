@@ -269,7 +269,29 @@ export class PixivAdapter implements PlatformAdapter {
 
   async fetchMedia(accountId: string, workId: string): Promise<MediaDetail> {
     const illust = await this.loadIllust(accountId, workId)
-    return buildPixivMedia(illust, this.id)
+    const media = buildPixivMedia(illust, this.id)
+    if (!media.images.length) {
+      await this.assertLoggedIn(accountId)
+      throw new AppError(
+        'WORK_UNAVAILABLE',
+        'Pixiv 作品没有可显示的图片，可能为 R-18 受限内容，请先在 Pixiv 窗口开启 R-18 显示后重试。'
+      )
+    }
+    return media
+  }
+
+  private async assertLoggedIn(accountId: string): Promise<void> {
+    try {
+      await this.engine.readIdentity(accountId)
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'AUTH_REQUIRED')
+        throw new AppError(
+          'AUTH_REQUIRED',
+          'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。',
+          'media.auth'
+        )
+      throw error
+    }
   }
 
   async unfavorite(accountId: string, workId: string): Promise<{ changed: boolean }> {

@@ -45,150 +45,6 @@ describe('local library split storage', () => {
     expect(fallback.file).toBe(join(userData, 'local-library', 'local-library.db'))
   })
 
-  it('imports a local database, replaces current records and resolves relative paths', () => {
-    const sourceDir = tempDir()
-    const sourceFile = join(sourceDir, 'local-library.db')
-    const source = openLocal(sourceFile)
-    const now = Date.now()
-    source.call('localRootSet', { root: '/old-root' })
-    source.call('downloadEnsureItem', {
-      platform: 'douyin',
-      workId: '101',
-      sourceAccountId: 'acc-1',
-      sourceType: 'likes',
-      now,
-      seed: {
-        platform: 'douyin',
-        workId: '101',
-        title: '来源作品',
-        author: '作者',
-        authorId: 'author-1',
-        authorSecUid: null,
-        publishedAt: 1700000000,
-        coverUrl: null,
-        mediaType: 'video',
-        isLive: false,
-        durationMs: 12000,
-        likeCount: null,
-        commentCount: null,
-        collectCount: null,
-        shareCount: null
-      }
-    })
-    source.call('downloadSaveFiles', {
-      platform: 'douyin',
-      workId: '101',
-      files: [
-        {
-          kind: 'video',
-          indexNo: 0,
-          fileName: 'video.mp4',
-          filePath: '/old-root/douyin/author-1/101/video.mp4',
-          mimeType: 'video/mp4',
-          sizeBytes: 1000,
-          width: 1920,
-          height: 1080
-        }
-      ]
-    })
-    const files = source.call('downloadFilesByItem', {
-      platform: 'douyin',
-      workId: '101'
-    }) as { id: number }[]
-    source.call('downloadFileComplete', {
-      fileId: files[0]!.id,
-      fileName: 'video.mp4',
-      filePath: '/old-root/douyin/author-1/101/video.mp4',
-      mimeType: 'video/mp4',
-      sizeBytes: 1000,
-      now
-    })
-    source.call('downloadUpdateItemStatus', {
-      platform: 'douyin',
-      workId: '101',
-      status: 'completed',
-      now
-    })
-    source.call('downloadFolderChange', { action: 'create', name: '收藏夹分组' })
-    const folders = source.call('downloadFolders', {}) as { id: number }[]
-    source.call('downloadAddToFolder', {
-      items: [{ platform: 'douyin', workId: '101' }],
-      folderIds: [folders[0]!.id]
-    })
-    const destFile = join(tempDir(), 'local-library.db')
-    const dest = openLocal(destFile)
-    dest.call('localRootSet', { root: '/new-root' })
-    dest.call('downloadEnsureItem', {
-      platform: 'douyin',
-      workId: '999',
-      sourceAccountId: 'acc-old',
-      sourceType: 'likes',
-      now,
-      seed: null
-    })
-    const result = dest.call('localLibraryImport', { file: sourceFile }) as {
-      items: number
-      files: number
-      folders: number
-    }
-    expect(result).toEqual({ items: 1, files: 1, folders: 1 })
-    expect(dest.call('downloadItem', { platform: 'douyin', workId: '999' })).toBeNull()
-
-    const detail = dest.call('downloadItemDetail', {
-      platform: 'douyin',
-      workId: '101'
-    }) as {
-      item: { title: string; status: string; folderIds: number[] }
-      files: { status: string; fileName: string; filePath: string }[]
-      progress: unknown
-    }
-    expect(detail.item.title).toBe('来源作品')
-    expect(detail.item.status).toBe('completed')
-    expect(detail.item.folderIds).toEqual([folders[0]!.id])
-    expect(detail.files).toHaveLength(1)
-    expect(detail.files[0]!.filePath).toBe(
-      join(resolve('/new-root'), 'douyin', 'author-1', '101', 'video.mp4')
-    )
-    expect(detail.progress).toBeNull()
-    const raw = new DatabaseSync(destFile, { readOnly: true })
-    try {
-      const row = raw.prepare("SELECT filePath FROM local_files WHERE workId='101'").get() as {
-        filePath: string
-      }
-      expect(row.filePath).toBe('douyin/author-1/101/video.mp4')
-    } finally {
-      raw.close()
-    }
-    expect(dest.call('downloadedOf', { items: [{ platform: 'douyin', workId: '101' }] })).toEqual([
-      'douyin:101'
-    ])
-    expect(() => dest.call('downloadTasks', {})).toThrow(/本地库不支持的数据操作/)
-  })
-
-  it('rejects unsupported or current database files', () => {
-    const dir = tempDir()
-    const target = openLocal(join(dir, 'local-library.db'))
-    const other = new Store(join(dir, 'online.sqlite'), 'online')
-    stores.push({
-      close: () => {
-        try {
-          other.call('close')
-        } catch {
-          /* already closed */
-        }
-      }
-    })
-    expect(() => target.call('localLibraryImport', { file: join(dir, 'online.sqlite') })).toThrow(
-      /不是受支持的 CollectHub 本地库数据库/
-    )
-    expect(() =>
-      target.call('localLibraryImport', { file: join(dir, 'local-library.db') })
-    ).toThrow(/无需导入/)
-    expect(() => target.call('localLibraryImport', { file: join(dir, 'missing.db') })).toThrow(
-      /找不到所选本地库文件/
-    )
-  })
-
   it('stores tags in a shared dictionary and prunes unused entries on delete', () => {
     const file = join(tempDir(), 'local-library.db')
     const store = openLocal(file)
@@ -261,5 +117,214 @@ describe('local library split storage', () => {
     } finally {
       afterSecond.close()
     }
+  })
+
+  it('backs up account info and deletes all local data of an account', () => {
+    const file = join(tempDir(), 'local-library.db')
+    const store = openLocal(file)
+    const now = Date.now()
+    store.call('localRootSet', { root: tempDir() })
+    store.call('localAccountSync', {
+      accounts: [
+        {
+          accountId: 'acc-1',
+          platform: 'douyin',
+          name: '主号',
+          nickname: '昵称',
+          avatarUrl: 'https://example.com/avatar.png',
+          remoteId: 'remote-1',
+          updatedAt: now
+        }
+      ]
+    })
+    for (const [platform, workId, sourceAccountId] of [
+      ['douyin', '101', 'acc-1'],
+      ['douyin', '102', 'acc-1'],
+      ['douyin', '103', 'acc-2']
+    ] as const) {
+      store.call('downloadEnsureItem', {
+        platform,
+        workId,
+        sourceAccountId,
+        sourceType: 'likes',
+        now,
+        seed: null
+      })
+    }
+    store.call('downloadFolderChange', { action: 'create', name: '分组' })
+    const folders = store.call('downloadFolders', {}) as { id: number }[]
+    store.call('downloadAddToFolder', {
+      items: [
+        { platform: 'douyin', workId: '101' },
+        { platform: 'douyin', workId: '103' }
+      ],
+      folderIds: [folders[0]!.id]
+    })
+    expect(store.call('localAccountSummary', { accountId: 'acc-1' })).toEqual({
+      count: 2,
+      totalBytes: 0
+    })
+    expect(store.call('localAccounts', undefined)).toEqual([
+      expect.objectContaining({
+        accountId: 'acc-1',
+        nickname: '昵称',
+        avatarUrl: 'https://example.com/avatar.png',
+        itemCount: 2
+      })
+    ])
+    expect(store.call('localAccount', { accountId: 'acc-1' })).toEqual(
+      expect.objectContaining({ accountId: 'acc-1', itemCount: 2 })
+    )
+    expect(store.call('localAccount', { accountId: 'missing' })).toBeNull()
+
+    const removed = store.call('localAccountDeleteData', { accountId: 'acc-1' }) as {
+      dirs: { workId: string; dirPath: string | null }[]
+      filePaths: string[]
+    }
+    expect(removed.dirs.map((entry) => entry.workId).sort()).toEqual(['101', '102'])
+    expect(removed.filePaths).toEqual([])
+    expect(store.call('downloadItem', { platform: 'douyin', workId: '101' })).toBeNull()
+    expect(store.call('downloadItem', { platform: 'douyin', workId: '103' })).not.toBeNull()
+    expect(store.call('localAccounts', undefined)).toEqual([])
+    expect(store.call('localAccountSummary', { accountId: 'acc-1' })).toEqual({
+      count: 0,
+      totalBytes: 0
+    })
+    const afterFolders = store.call('downloadFolders', {
+      platform: 'douyin',
+      workId: '103'
+    }) as { count: number; included: boolean }[]
+    expect(afterFolders[0]!.count).toBe(1)
+    expect(afterFolders[0]!.included).toBe(true)
+  })
+
+  it('uses completed downloaded files as local cover images', () => {
+    const store = openLocal(join(tempDir(), 'covers.db'))
+    const root = tempDir()
+    const now = Date.now()
+    store.call('localRootSet', { root })
+    store.call('downloadEnsureItem', {
+      platform: 'pixiv',
+      workId: '200',
+      sourceAccountId: 'acc-1',
+      sourceType: 'favorites',
+      now,
+      seed: {
+        platform: 'pixiv',
+        workId: '200',
+        title: '封面作品',
+        author: '作者',
+        authorId: 'author-1',
+        authorSecUid: null,
+        publishedAt: 1700000000,
+        coverUrl: 'https://i.pximg.net/cover.jpg',
+        mediaType: 'gallery',
+        isLive: false,
+        durationMs: null,
+        likeCount: null,
+        commentCount: null,
+        collectCount: null,
+        shareCount: null
+      }
+    })
+    const saved = store.call('downloadSaveFiles', {
+      platform: 'pixiv',
+      workId: '200',
+      files: [
+        {
+          kind: 'image',
+          indexNo: 1,
+          fileName: 'image_01.jpg',
+          filePath: 'pixiv/author-1/200/image_01.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 100,
+          width: 100,
+          height: 100
+        },
+        {
+          kind: 'cover',
+          indexNo: 0,
+          fileName: 'cover.jpg',
+          filePath: 'pixiv/author-1/200/cover.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 10,
+          width: 100,
+          height: 100
+        }
+      ]
+    }) as { id: number; kind: string; fileName: string; filePath: string }[]
+    const image = saved.find((file) => file.kind === 'image')!
+    const cover = saved.find((file) => file.kind === 'cover')!
+    const readCover = () => {
+      const item = store.call('downloadItem', { platform: 'pixiv', workId: '200' }) as {
+        coverUrl: string | null
+      }
+      const page = store.call('downloadQuery', {
+        scope: 'downloads',
+        search: '',
+        mediaType: 'all',
+        year: null,
+        month: null,
+        sort: 'published',
+        offset: 0,
+        limit: 60
+      }) as { items: { coverUrl: string | null }[] }
+      return { detail: item.coverUrl, list: page.items[0]?.coverUrl }
+    }
+    expect(readCover()).toEqual({ detail: null, list: null })
+    store.call('downloadFileComplete', {
+      fileId: image.id,
+      fileName: image.fileName,
+      filePath: image.filePath,
+      mimeType: 'image/jpeg',
+      sizeBytes: 100,
+      now
+    })
+    expect(readCover()).toEqual({
+      detail: `collecthub://local/${image.id}`,
+      list: `collecthub://local/${image.id}`
+    })
+    store.call('downloadFileComplete', {
+      fileId: cover.id,
+      fileName: cover.fileName,
+      filePath: cover.filePath,
+      mimeType: 'image/jpeg',
+      sizeBytes: 10,
+      now
+    })
+    expect(readCover()).toEqual({
+      detail: `collecthub://local/${cover.id}`,
+      list: `collecthub://local/${cover.id}`
+    })
+  })
+
+  it('migrates local databases to add account snapshots', () => {
+    const sourceFile = join(tempDir(), 'local-library.db')
+    const source = openLocal(sourceFile)
+    source.call('close')
+    const raw = new DatabaseSync(sourceFile)
+    try {
+      raw.exec('DROP TABLE local_accounts; PRAGMA user_version=2;')
+    } finally {
+      raw.close()
+    }
+    const migrated = openLocal(sourceFile)
+    migrated.call('localAccountSync', {
+      accounts: [
+        {
+          accountId: 'acc-legacy',
+          platform: 'xhs',
+          name: '旧库账号',
+          nickname: null,
+          avatarUrl: null,
+          remoteId: null,
+          updatedAt: 1000
+        }
+      ]
+    })
+    expect(migrated.call('localAccounts', undefined)).toEqual([
+      expect.objectContaining({ accountId: 'acc-legacy', itemCount: 0 })
+    ])
+
   })
 })

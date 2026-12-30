@@ -1,4 +1,5 @@
 import type { AuthState } from '../../shared/contracts'
+import type { Account } from '../../shared/contracts'
 import { AppError } from '../errors'
 import type { PlatformAdapter } from '../platforms/types'
 import type { Database } from '../storage/client'
@@ -13,6 +14,7 @@ export class AuthService {
       adapter: PlatformAdapter
       db: Database
       changed: () => void
+      accountBound?: (account: Account) => void
     }
   ) {}
 
@@ -142,7 +144,7 @@ export class AuthService {
         })
         const identity = await this.deps.adapter.fetchIdentity(accountId)
         if (generation !== this.generation) return
-        await this.deps.db.call('bindAccount', {
+        const bound = await this.deps.db.call('bindAccount', {
           accountId,
           remoteId: identity.remoteId,
           nickname: identity.nickname,
@@ -150,6 +152,7 @@ export class AuthService {
           verifiedAt: Date.now()
         })
         if (generation !== this.generation) return
+        this.deps.accountBound?.(bound)
         await this.complete(accountId)
         return
       }

@@ -2379,6 +2379,23 @@ textarea.input {
   background: #e2a23a;
   flex: none;
 }
+.drag-grip-spacer {
+  width: 13px;
+  flex: none;
+}
+.account-node-orphan .account-name {
+  color: var(--muted);
+}
+.account-orphan-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
 .account-children {
   display: flex;
   flex-direction: column;

@@ -13,6 +13,7 @@ import { TasksPage } from './components/TasksPage'
 import { SettingsPage } from './components/SettingsPage'
 import type { QueueEntry } from './components/Player'
 import { Dialog } from './components/Dialog'
+import { formatBytes } from './format'
 import { readLocal, writeLocal } from './localStore'
 import {
   readCloseToTray,
@@ -35,9 +36,10 @@ const storedExpandedAccounts = readLocal<unknown>('ui.expandedAccounts', null)
 
 function initialPage(): PageId {
   const stored = readLocal<unknown>('ui.page', null)
-  return typeof stored === 'string' && PAGE_IDS.includes(stored as PageId)
-    ? (stored as PageId)
-    : 'accounts'
+  if (typeof stored !== 'string') return 'accounts'
+  if (PAGE_IDS.includes(stored as PageId)) return stored as PageId
+  if (/^local:.+$/.test(stored)) return stored as PageId
+  return 'accounts'
 }
 
 function initialExpandedAccounts(): Set<string> {
@@ -123,9 +125,14 @@ export function App() {
   const [addOpen, setAddOpen] = useState(false)
   const [renameTarget, setRenameTarget] = useState<Account | null>(null)
   const [removeTarget, setRemoveTarget] = useState<Account | null>(null)
+  const [removeSummary, setRemoveSummary] = useState<{ count: number; totalBytes: number } | null>(
+    null
+  )
+  const [removeDeleteLocal, setRemoveDeleteLocal] = useState(false)
   const [dialogBusy, setDialogBusy] = useState(false)
   const [pendingAccountId, setPendingAccountId] = useState<string | null>(null)
   const toastSeq = useRef(0)
+  const removeRequestSeq = useRef(0)
   const expandedInit = useRef(Array.isArray(storedExpandedAccounts))
 
   const setPage = useCallback((next: PageId) => {
@@ -179,7 +186,14 @@ export function App() {
   }, [snapshotLoaded, expandedAccounts])
 
   const accounts = snapshot?.accounts ?? []
+  const localAccounts = snapshot?.localAccounts ?? []
   const accountIds = accounts.map((account) => account.id).join(',')
+  const expandableIdsKey = [
+    ...accounts.map((account) => account.id),
+    ...localAccounts
+      .filter((account) => account.itemCount > 0)
+      .map((account) => account.accountId)
+  ].join(',')
 
   // Expand the active account on first load; prune removed accounts.
   useEffect(() => {
@@ -192,6 +206,9 @@ export function App() {
     setExpandedAccounts((previous) => {
       if (!previous.size) return previous
       const existing = new Set(accounts.map((account) => account.id))
+      for (const local of localAccounts) {
+        if (local.itemCount > 0) existing.add(local.accountId)
+      }
       let changed = false
       const next = new Set<string>()
       for (const id of previous) {
@@ -201,7 +218,7 @@ export function App() {
       return changed ? next : previous
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountIds])
+  }, [accountIds, expandableIdsKey])
 
   const snapshotActiveId = snapshot?.activeAccountId ?? null
   useEffect(() => {
@@ -220,6 +237,16 @@ export function App() {
     if (activeAccount?.platform === 'pixiv' && page === 'likes') setPage('favorites')
   }, [activeAccount?.platform, page])
 
+  useEffect(() => {
+    if (!snapshot || !page.startsWith('local:')) return
+    const scopedId = page.slice('local:'.length)
+    const live = snapshot.accounts.some((account) => account.id === scopedId)
+    const archived = snapshot.localAccounts.some(
+      (account) => account.accountId === scopedId && account.itemCount > 0
+    )
+    if (!live && !archived) setPage('local')
+  }, [snapshot, page, setPage])
+
   const switchTo = async (accountId: string) => {
     if (accountId === activeAccountId) return
     setPendingAccountId(accountId)
@@ -232,7 +259,10 @@ export function App() {
   }
 
   const handleToggleAccount = (accountId: string) => {
-    if (accountId !== activeAccountId) {
+    if (
+      accountId !== activeAccountId &&
+      accounts.some((account) => account.id === accountId)
+    ) {
       void switchTo(accountId).catch((error) => notify(errorMessage(error), 'error'))
     }
     setExpandedAccounts((previous) => {
@@ -243,10 +273,13 @@ export function App() {
     })
   }
 
-  const handleOpenAccountPage = async (account: Account, target: 'likes' | 'favorites') => {
+  const handleOpenAccountPage = async (
+    account: Account,
+    target: 'likes' | 'favorites' | 'local'
+  ) => {
     const previousPage = page
     setExpandedAccounts((previous) => new Set(previous).add(account.id))
-    setPage(target)
+    setPage(target === 'local' ? `local:${account.id}` : target)
     if (account.id === activeAccountId) return
     setPendingAccountId(account.id)
     try {
@@ -322,13 +355,44 @@ export function App() {
     }
   }
 
+  const openRemoveDialog = (account: Account) => {
+    const seq = (removeRequestSeq.current += 1)
+    setRemoveTarget(account)
+    setRemoveSummary(null)
+    setRemoveDeleteLocal(false)
+    void call('accountLocalSummary', { accountId: account.id })
+      .then((summary) => {
+        if (removeRequestSeq.current === seq) setRemoveSummary(summary)
+      })
+      .catch(() => {
+        if (removeRequestSeq.current === seq) setRemoveSummary({ count: 0, totalBytes: 0 })
+      })
+  }
+
+  const closeRemoveDialog = () => {
+    if (dialogBusy) return
+    removeRequestSeq.current += 1
+    setRemoveTarget(null)
+    setRemoveSummary(null)
+    setRemoveDeleteLocal(false)
+  }
+
   const handleRemove = async () => {
     if (!removeTarget) return
     setDialogBusy(true)
     try {
-      await call('removeAccount', { accountId: removeTarget.id })
-      notify('账号已删除。', 'success')
+      const keptLocalData = !!removeSummary && removeSummary.count > 0 && !removeDeleteLocal
+      await call('removeAccount', {
+        accountId: removeTarget.id,
+        deleteLocalData: removeDeleteLocal
+      })
+      notify(
+        keptLocalData ? '账号已删除，该账号的本地数据已保留。' : '账号已删除。',
+        'success'
+      )
       setRemoveTarget(null)
+      setRemoveSummary(null)
+      setRemoveDeleteLocal(false)
     } catch (error) {
       notify(errorMessage(error), 'error')
     } finally {
@@ -462,7 +526,7 @@ export function App() {
               onAddAccount={() => setAddOpen(true)}
               onLogin={(account) => void handleLogin(account)}
               onRename={(account) => setRenameTarget(account)}
-              onRemove={(account) => setRemoveTarget(account)}
+              onRemove={openRemoveDialog}
               onReorderAccounts={handleReorderAccounts}
             />
           ) : null}
@@ -487,6 +551,38 @@ export function App() {
           {page === 'local' ? (
             <LocalLibraryPage snapshot={snapshot} notify={notify} onPlay={openPlayer} />
           ) : null}
+          {page.startsWith('local:')
+            ? (() => {
+                const scopedId = page.slice('local:'.length)
+                const live = snapshot.accounts.find((account) => account.id === scopedId)
+                const archived = localAccounts.find(
+                  (account) => account.accountId === scopedId && account.itemCount > 0
+                )
+                const lockedAccount = live
+                  ? {
+                      id: live.id,
+                      platform: live.platform,
+                      label: live.nickname || live.name,
+                      archived: false
+                    }
+                  : archived
+                    ? {
+                        id: archived.accountId,
+                        platform: archived.platform,
+                        label: archived.nickname || archived.name,
+                        archived: true
+                      }
+                    : null
+                return lockedAccount ? (
+                  <LocalLibraryPage
+                    snapshot={snapshot}
+                    notify={notify}
+                    onPlay={openPlayer}
+                    lockedAccount={lockedAccount}
+                  />
+                ) : null
+              })()
+            : null}
           {page === 'tasks' ? <TasksPage snapshot={snapshot} notify={notify} /> : null}
           {page === 'settings' ? (
             <SettingsPage
@@ -526,12 +622,32 @@ export function App() {
           variant="confirm"
           title="删除账号"
           danger
-          confirmLabel="删除账号"
+          confirmLabel={removeDeleteLocal ? '删除账号及本地数据' : '删除账号'}
           busy={dialogBusy}
           onConfirm={() => void handleRemove()}
-          onClose={() => setRemoveTarget(null)}
+          onClose={closeRemoveDialog}
         >
-          确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录、下载与取消任务记录以及登录状态会从本机移除；全局本地库中的作品记录与已下载文件不会被删除。
+          <div>
+            确定删除账号「{removeTarget.name}」吗？该账号的喜欢 / 收藏列表、采集记录、下载与取消任务记录以及登录状态会从本机移除。
+            {removeSummary && removeSummary.count > 0
+              ? `该账号在本地库中有 ${removeSummary.count} 个下载作品${
+                  removeSummary.totalBytes > 0
+                    ? `（约 ${formatBytes(removeSummary.totalBytes)}）`
+                    : ''
+                }，不勾选下方选项时会保留并继续显示在侧边栏。`
+              : ''}
+          </div>
+          {removeSummary && removeSummary.count > 0 ? (
+            <label className="check-row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
+              <input
+                type="checkbox"
+                checked={removeDeleteLocal}
+                disabled={dialogBusy}
+                onChange={(event) => setRemoveDeleteLocal(event.target.checked)}
+              />
+              <span>同时删除该账号的本地数据（含磁盘上已下载的作品文件，无法恢复）</span>
+            </label>
+          ) : null}
         </Dialog>
       ) : null}
 

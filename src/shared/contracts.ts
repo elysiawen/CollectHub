@@ -68,7 +68,11 @@ export const commands = {
   switchAccount: z.object({ accountId: idSchema }),
   renameAccount: z.object({ accountId: idSchema, name: z.string().trim().min(1).max(40) }),
   reorderAccounts: z.object({ accountIds: z.array(idSchema).min(1).max(1000) }),
-  removeAccount: z.object({ accountId: idSchema }),
+  removeAccount: z.object({
+    accountId: idSchema,
+    deleteLocalData: z.boolean().default(false)
+  }),
+  accountLocalSummary: z.object({ accountId: idSchema }),
   login: z.object({ accountId: idSchema }),
   cancelAuth: z.object({}),
   probeAccount: z.object({ accountId: idSchema }),
@@ -130,7 +134,6 @@ export const commands = {
   theme: z.object({ theme: themeSchema }),
   closeToTray: z.object({ enabled: z.boolean() }),
   chooseDownloadRoot: z.object({}),
-  importLocalLibrary: z.object({}),
   openFolder: z.object({
     target: z.enum(['data', 'download', 'work']),
     platform: platformSchema.optional(),
@@ -222,6 +225,16 @@ export interface Account {
   avatarUrl: string | null
   createdAt: number
   lastVerifiedAt: number | null
+}
+
+export interface LocalAccount {
+  accountId: string
+  platform: string
+  name: string
+  nickname: string | null
+  avatarUrl: string | null
+  updatedAt: number
+  itemCount: number
 }
 
 export interface Work {
@@ -539,6 +552,7 @@ export interface DownloadProgressSummary {
 export interface Snapshot {
   platform: string
   accounts: Account[]
+  localAccounts: LocalAccount[]
   activeAccountId: string | null
   engine: EngineState
   authentication: AuthState | null
@@ -579,6 +593,7 @@ export interface Outputs {
   renameAccount: Account
   reorderAccounts: Account[]
   removeAccount: null
+  accountLocalSummary: { count: number; totalBytes: number }
   login: null
   cancelAuth: null
   probeAccount: Account
@@ -601,13 +616,7 @@ export interface Outputs {
   preferences: AppPreferences
   theme: null
   closeToTray: null
-  chooseDownloadRoot: { path: string } | null
-  importLocalLibrary: {
-    path: string
-    items: number
-    files: number
-    folders: number
-  } | null
+  chooseDownloadRoot: { path: string; localLibraryExists: boolean } | null
   openFolder: null
   copyWorkLink: null
   copyAuthorLink: null

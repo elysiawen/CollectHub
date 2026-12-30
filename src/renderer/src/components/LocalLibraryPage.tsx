@@ -9,8 +9,7 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Trash2,
-  Upload
+  Trash2
 } from 'lucide-react'
 import {
   PLATFORMS,
@@ -47,7 +46,6 @@ import type { QueueEntry } from './Player'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 48
-const VIEW_KEY = 'local'
 const SORT_OPTIONS: SortOption[] = [
   { value: 'downloaded', label: '按下载时间' },
   { value: 'published', label: '按发布时间' }
@@ -63,20 +61,30 @@ function keyOf(item: { platform: string; workId: string }): string {
   return `${item.platform}:${item.workId}`
 }
 
+export interface LockedLocalAccount {
+  id: string
+  platform: string
+  label: string
+  archived: boolean
+}
+
 export function LocalLibraryPage(props: {
   snapshot: Snapshot
   notify: Notify
   onPlay: (entries: QueueEntry[], startIndex: number) => void
+  lockedAccount?: LockedLocalAccount | null
 }) {
-  const { snapshot, notify, onPlay } = props
+  const { snapshot, notify, onPlay, lockedAccount = null } = props
+  const viewKey = lockedAccount ? `local:${lockedAccount.id}` : 'local'
   const [folders, setFolders] = useState<DownloadFolder[]>([])
   const [folderId, setFolderId] = useState<number | null>(
-    () => readViewState<{ folderId: number | null }>(VIEW_KEY).folderId ?? null
+    () => readViewState<{ folderId: number | null }>(viewKey).folderId ?? null
   )
-  const [filters, setFilters] = useState<Filters>(
-    () => readViewState<{ filters: Filters }>(VIEW_KEY).filters ?? defaultFilters
-  )
-  const [offset, setOffset] = useState(() => readViewState(VIEW_KEY).offset ?? 0)
+  const [filters, setFilters] = useState<Filters>(() => {
+    const stored = readViewState<{ filters: Filters }>(viewKey).filters ?? defaultFilters
+    return lockedAccount ? { ...stored, accountId: lockedAccount.id } : stored
+  })
+  const [offset, setOffset] = useState(() => readViewState(viewKey).offset ?? 0)
   const [rawData, setRawData] = useState<DownloadPage | null>(null)
   const [dataIdentity, setDataIdentity] = useState('')
   const [loading, setLoading] = useState(true)
@@ -96,7 +104,6 @@ export function LocalLibraryPage(props: {
   const [folderDelete, setFolderDelete] = useState<DownloadFolder | null>(null)
   const [deleteTargets, setDeleteTargets] = useState<DownloadItemInfo[] | null>(null)
   const [manageFolders, setManageFolders] = useState(false)
-  const [importConfirm, setImportConfirm] = useState(false)
 
   const [addTargets, setAddTargets] = useState<DownloadItemInfo[] | null>(null)
   const [addChecks, setAddChecks] = useState<Set<number>>(new Set())
@@ -105,14 +112,21 @@ export function LocalLibraryPage(props: {
 
   const filterKey = useMemo(() => JSON.stringify(filtersToQuery(filters)), [filters])
   const identityKey = `${folderId ?? ''}|${filterKey}|${offset}`
-  const accountOptions = useMemo(
-    () =>
-      snapshot.accounts.map((account) => ({
-        value: account.id,
-        label: `${account.name}（${platformLabel(account.platform)}）`
-      })),
-    [snapshot.accounts]
-  )
+  const accountOptions = useMemo(() => {
+    const liveIds = new Set(snapshot.accounts.map((account) => account.id))
+    const options = snapshot.accounts.map((account) => ({
+      value: account.id,
+      label: `${account.nickname || account.name}（${platformLabel(account.platform)}）`
+    }))
+    for (const account of snapshot.localAccounts) {
+      if (liveIds.has(account.accountId) || account.itemCount <= 0) continue
+      options.push({
+        value: account.accountId,
+        label: `${account.nickname || account.name}（${platformLabel(account.platform)} · 仅本地）`
+      })
+    }
+    return options
+  }, [snapshot.accounts, snapshot.localAccounts])
 
   const refreshFolders = async () => {
     try {
@@ -129,7 +143,7 @@ export function LocalLibraryPage(props: {
         setFolders(list)
         setFolderId((current) => {
           if (current === null || list.some((folder) => folder.id === current)) return current
-          writeViewState(VIEW_KEY, { folderId: null, offset: 0, scrollTop: 0 })
+          writeViewState(viewKey, { folderId: null, offset: 0, scrollTop: 0 })
           return null
         })
       })
@@ -156,7 +170,7 @@ export function LocalLibraryPage(props: {
           )
           if (nextOffset !== offset) {
             setOffset(nextOffset)
-            writeViewState(VIEW_KEY, { offset: nextOffset, scrollTop: 0 })
+            writeViewState(viewKey, { offset: nextOffset, scrollTop: 0 })
             return
           }
         }
@@ -181,21 +195,29 @@ export function LocalLibraryPage(props: {
 
   const data = dataIdentity === identityKey ? rawData : null
   const displayLoading = loading || dataIdentity !== identityKey
-  useRestoreScroll(VIEW_KEY, pageRef, !!data)
+  useRestoreScroll(viewKey, pageRef, !!data)
 
   const changeFolder = (next: number | null) => {
     setFolderId(next)
     setOffset(0)
     setSelection(new Set())
-    writeViewState(VIEW_KEY, { folderId: next, offset: 0, scrollTop: 0 })
+    writeViewState(viewKey, { folderId: next, offset: 0, scrollTop: 0 })
   }
 
   const changeFilters = (next: Filters) => {
-    setFilters(next)
+    const normalized = lockedAccount ? { ...next, accountId: lockedAccount.id } : next
+    setFilters(normalized)
     setOffset(0)
     setSelection(new Set())
-    writeViewState(VIEW_KEY, { filters: next, offset: 0, scrollTop: 0 })
+    writeViewState(viewKey, { filters: normalized, offset: 0, scrollTop: 0 })
   }
+
+  useEffect(() => {
+    if (lockedAccount || !filters.accountId) return
+    if (accountOptions.some((option) => option.value === filters.accountId)) return
+    changeFilters({ ...filters, accountId: '' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountOptions, filters.accountId, lockedAccount])
 
   const openFolder = async (item: { platform: string; workId: string }) => {
     try {
@@ -230,29 +252,6 @@ export function LocalLibraryPage(props: {
       await call('openFolder', { target: 'download' })
     } catch (error) {
       notify(errorMessage(error), 'error')
-    }
-  }
-
-  const importLibrary = async () => {
-    setBusy('import')
-    try {
-      const result = await call('importLocalLibrary', {})
-      setImportConfirm(false)
-      if (!result) return
-      setSelection(new Set())
-      setMultiSelect(false)
-      setDetail(null)
-      setOffset(0)
-      writeViewState(VIEW_KEY, { offset: 0, scrollTop: 0 })
-      notify(
-        `已导入本地库：${result.items} 个作品、${result.folders} 个分组（来自 ${result.path}）。`,
-        'success'
-      )
-    } catch (error) {
-      setImportConfirm(false)
-      notify(errorMessage(error), 'error')
-    } finally {
-      setBusy(null)
     }
   }
 
@@ -356,10 +355,18 @@ export function LocalLibraryPage(props: {
   }
 
   const redownload = async (items: DownloadItemInfo[]) => {
+    if (lockedAccount?.archived) {
+      notify('该账号已删除，无法重新下载本地作品。', 'error')
+      return
+    }
+    const liveIds = new Set(snapshot.accounts.map((account) => account.id))
     const accountId =
-      items.find((item) => item.sourceAccountId)?.sourceAccountId ??
-      snapshot.activeAccountId ??
-      snapshot.accounts[0]?.id
+      items.find((item) => item.sourceAccountId && liveIds.has(item.sourceAccountId))
+        ?.sourceAccountId ??
+      snapshot.accounts.find((account) =>
+        items.some((item) => item.platform === account.platform)
+      )?.id ??
+      null
     if (!accountId) {
       notify('请先添加并登录一个对应平台的账号，再重新下载作品。', 'error')
       return
@@ -537,25 +544,19 @@ export function LocalLibraryPage(props: {
     <div
       className="page"
       ref={pageRef}
-      onScroll={(event) => writeViewState(VIEW_KEY, { scrollTop: event.currentTarget.scrollTop })}
+      onScroll={(event) => writeViewState(viewKey, { scrollTop: event.currentTarget.scrollTop })}
     >
       <PageHeader
-        title="本地库"
-        subtitle="全局本地库，跨账号共享。"
+        title={lockedAccount ? `${lockedAccount.label} · 本地` : '本地库'}
+        subtitle={
+          lockedAccount
+            ? lockedAccount.archived
+              ? '账号已删除，仅保留该账号下载的本地作品。'
+              : '仅显示该账号下载的本地作品。'
+            : '全局本地库，跨账号共享。'
+        }
         actions={
           <>
-            <button
-              className="btn btn-sm"
-              disabled={busy === 'import'}
-              title={
-                snapshot.localDatabasePath
-                  ? `当前本地库数据库：${snapshot.localDatabasePath}`
-                  : '导入之前导出的本地库数据库'
-              }
-              onClick={() => setImportConfirm(true)}
-            >
-              <Upload size={14} /> 导入本地库
-            </button>
             <button className="btn btn-sm" onClick={() => void openDownloadRoot()}>
               <FolderOpen size={14} /> 打开下载目录
             </button>
@@ -595,8 +596,8 @@ export function LocalLibraryPage(props: {
         onChange={changeFilters}
         years={data?.years ?? []}
         sortOptions={SORT_OPTIONS}
-        platforms={PLATFORM_OPTIONS}
-        accounts={accountOptions}
+        platforms={lockedAccount ? undefined : PLATFORM_OPTIONS}
+        accounts={lockedAccount ? undefined : accountOptions}
         total={data?.total ?? 0}
         multiSelect={multiSelect}
         pageCount={pageItems.length}
@@ -618,7 +619,8 @@ export function LocalLibraryPage(props: {
             </button>
             <button
               className="btn btn-sm"
-              disabled={busy === 'redownload'}
+              disabled={busy === 'redownload' || lockedAccount?.archived}
+              title={lockedAccount?.archived ? '账号已删除，无法重新下载本地作品' : undefined}
               onClick={() => void redownload(selectedItems)}
             >
               <RotateCcw size={14} /> 重新下载所选 ({selectedItems.length})
@@ -645,7 +647,7 @@ export function LocalLibraryPage(props: {
         onPageChange={(next) => {
           setOffset(next)
           setSelection(new Set())
-          writeViewState(VIEW_KEY, { offset: next, scrollTop: 0 })
+          writeViewState(viewKey, { offset: next, scrollTop: 0 })
         }}
         renderItem={(item) => {
           const key = keyOf(item)
@@ -698,14 +700,18 @@ export function LocalLibraryPage(props: {
             title={
               folderId
                 ? '该分组暂无作品'
-                : isDefaultFilters(filters)
-                  ? '本地库还是空的'
+                : isDefaultFilters({ ...filters, accountId: '' })
+                  ? lockedAccount
+                    ? '该账号还没有本地作品'
+                    : '本地库还是空的'
                   : '没有符合条件的下载作品'
             }
             description={
               folderId
                 ? '可以在喜欢、收藏或本地库中把作品加入这个分组。'
-                : '在喜欢或收藏页面勾选作品，点击“下载”即可保存最高画质文件到这里。'
+                : lockedAccount
+                  ? '下载该账号的作品后会显示在这里。'
+                  : '在喜欢或收藏页面勾选作品，点击“下载”即可保存最高画质文件到这里。'
             }
           />
         }
@@ -981,19 +987,6 @@ export function LocalLibraryPage(props: {
         />
       ) : null}
 
-      {importConfirm ? (
-        <Dialog
-          variant="confirm"
-          title="导入本地库"
-          confirmLabel="选择数据库并导入"
-          busy={busy === 'import'}
-          onConfirm={() => void importLibrary()}
-          onClose={() => setImportConfirm(false)}
-        >
-          选择一个 CollectHub 本地库数据库文件（local-library.db）进行导入。导入会替换当前本地库的作品、文件与分组记录，不会删除磁盘上已有的下载文件，也不会影响播放进度和下载任务记录；正在进行的下载任务需要先暂停或停止。
-        </Dialog>
-      ) : null}
-
       {folderDelete ? (
         <Dialog
           variant="confirm"
@@ -1132,7 +1125,8 @@ export function LocalLibraryPage(props: {
           </button>
           <button
             className="context-item"
-            disabled={busy === 'redownload'}
+            disabled={busy === 'redownload' || lockedAccount?.archived}
+            title={lockedAccount?.archived ? '账号已删除，无法重新下载本地作品' : undefined}
             onClick={() => {
               setMenu(null)
               void redownload([menu.item])

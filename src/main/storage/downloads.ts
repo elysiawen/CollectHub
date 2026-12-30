@@ -85,7 +85,12 @@ function mapFile(row: Row, resolvePath?: PathResolver): DownloadFileInfo {
   }
 }
 
+const localCoverFileSql = `(SELECT f.id FROM local_files f
+  WHERE f.platform=d.platform AND f.workId=d.workId AND f.status='completed' AND f.kind IN ('cover','image')
+  ORDER BY CASE f.kind WHEN 'cover' THEN 0 ELSE 1 END, f.indexNo ASC, f.id ASC LIMIT 1)`
+
 function mapItem(row: Row, resolveDir?: (row: Row) => string | null): DownloadItemInfo {
+  const localCoverId = row.localCoverFileId
   return {
     platform: String(row.platform),
     workId: String(row.workId),
@@ -94,7 +99,7 @@ function mapItem(row: Row, resolveDir?: (row: Row) => string | null): DownloadIt
     authorId: String(row.authorId ?? ''),
     authorSecUid: row.authorSecUid == null ? null : String(row.authorSecUid),
     publishedAt: Number(row.publishedAt ?? 0),
-    coverUrl: row.coverUrl == null ? null : String(row.coverUrl),
+    coverUrl: localCoverId != null ? `collecthub://local/${localCoverId}` : null,
     mediaType: row.mediaType === 'gallery' ? 'gallery' : 'video',
     isLive: !!row.isLive,
     durationMs: row.durationMs == null ? null : Number(row.durationMs),
@@ -652,9 +657,11 @@ export class DownloadStore {
   }
 
   item(platform: string, workId: string): DownloadItemInfo | null {
-    const row = this.db.prepare('SELECT * FROM local_items WHERE platform=? AND workId=?').get(platform, workId) as
-      | Row
-      | undefined
+    const row = this.db
+      .prepare(
+        `SELECT d.*, ${localCoverFileSql} AS localCoverFileId FROM local_items d WHERE d.platform=? AND d.workId=?`
+      )
+      .get(platform, workId) as Row | undefined
     if (!row) return null
     const item = mapItem(row, (source) => this.itemDirPath(source))
     item.tags = (
@@ -746,7 +753,9 @@ export class DownloadStore {
       (this.db.prepare(`SELECT count(*) AS n FROM local_items d ${where}`).get(...params) as Row).n
     )
     const rows = this.db
-      .prepare(`SELECT d.* FROM local_items d ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .prepare(
+        `SELECT d.*, ${localCoverFileSql} AS localCoverFileId FROM local_items d ${where} ORDER BY ${order} LIMIT ? OFFSET ?`
+      )
       .all(...params, input.limit, input.offset) as Row[]
     const yearClauses: string[] = []
     const yearParams: (string | number)[] = []
@@ -900,11 +909,38 @@ export class DownloadStore {
     })
   }
 
-  clearAccountSource(accountId: string): null {
-    this.db
-      .prepare('UPDATE local_items SET sourceAccountId=NULL WHERE sourceAccountId=?')
-      .run(accountId)
-    return null
+  deleteByAccountSource(accountId: string): {
+    dirs: { workId: string; dirPath: string | null }[]
+    filePaths: string[]
+  } {
+    return this.transaction(() => {
+      const items = this.db
+        .prepare('SELECT platform, authorId, workId FROM local_items WHERE sourceAccountId=?')
+        .all(accountId) as Row[]
+      const files = this.db
+        .prepare(
+          `SELECT f.filePath FROM local_files f
+           JOIN local_items d ON d.platform=f.platform AND d.workId=f.workId
+           WHERE d.sourceAccountId=?`
+        )
+        .all(accountId) as Row[]
+      if (items.length) {
+        const scope =
+          '(platform, workId) IN (SELECT platform, workId FROM local_items WHERE sourceAccountId=?)'
+        this.db.prepare(`DELETE FROM local_files WHERE ${scope}`).run(accountId)
+        this.db.prepare(`DELETE FROM local_work_tags WHERE ${scope}`).run(accountId)
+        this.db.prepare(`DELETE FROM local_members WHERE ${scope}`).run(accountId)
+        this.db.prepare('DELETE FROM local_items WHERE sourceAccountId=?').run(accountId)
+        this.db
+          .prepare('DELETE FROM local_tags WHERE id NOT IN (SELECT DISTINCT tagId FROM local_work_tags)')
+          .run()
+      }
+      this.db.prepare('DELETE FROM local_accounts WHERE accountId=?').run(accountId)
+      return {
+        dirs: items.map((row) => ({ workId: String(row.workId), dirPath: this.itemDirPath(row) })),
+        filePaths: files.map((file) => this.absolutePath(file.filePath) ?? String(file.filePath))
+      }
+    })
   }
 
   removeFromFolder(input: {

@@ -20,7 +20,8 @@ export function MediaCard(props: {
   overlay?: ReactNode
   children?: ReactNode
 }) {
-  const [broken, setBroken] = useState(false)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const showCover = !!props.coverUrl && props.coverUrl !== failedUrl
   const duration = formatDuration(props.durationMs ?? null)
   return (
     <div
@@ -30,8 +31,13 @@ export function MediaCard(props: {
       title={props.selecting ? '点击选择作品' : props.title || '未命名作品'}
     >
       <div className="media-cover">
-        {props.coverUrl && !broken ? (
-          <img src={props.coverUrl} alt="" loading="lazy" onError={() => setBroken(true)} />
+        {showCover ? (
+          <img
+            src={props.coverUrl ?? undefined}
+            alt=""
+            loading="lazy"
+            onError={() => setFailedUrl(props.coverUrl)}
+          />
         ) : (
           <div className="placeholder">
             {props.mediaType === 'gallery' ? <ImageIcon size={30} /> : <Play size={30} />}

@@ -163,7 +163,14 @@ export function SettingsPage(props: {
     setBusy('root')
     try {
       const result = await call('chooseDownloadRoot', {})
-      if (result?.path) notify(`下载根目录已更新为：${result.path}`, 'success')
+      if (result?.path) {
+        notify(
+          result.localLibraryExists
+            ? `已读取该目录下的现有本地库：${result.path}`
+            : `下载目录已更新为：${result.path}（已创建新的本地库）`,
+          'success'
+        )
+      }
     } catch (error) {
       notify(errorMessage(error), 'error')
     } finally {
@@ -279,7 +286,7 @@ export function SettingsPage(props: {
           <div className="setting-row">
             <div className="setting-label">
               <b>下载根目录</b>
-              <small>首次启动时选择；文件按 平台/作者id/作品id/ 存放，本地库数据库保存在该目录下的 local-library.db。</small>
+              <small>文件按 平台/作者id/作品id/ 存放，本地库数据库保存在该目录下的 local-library.db；选择已有数据库的目录会直接读取其本地库，没有则新建本地库。</small>
             </div>
             <div className="setting-control">
               <div

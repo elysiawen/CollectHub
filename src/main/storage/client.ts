@@ -139,7 +139,10 @@ export class Database {
     userData: string
   ): Promise<void> {
     const target = localLibraryLocation(downloadRoot, userData).file
-    if (this.localFile === target) return
+    if (this.localFile === target) {
+      await this.applyLocalRoot(downloadRoot)
+      return
+    }
     if (this.local && this.localFile && !existsSync(target)) {
       const oldFile = this.localFile
       const previousRoot = this.localRoot
@@ -182,7 +185,21 @@ export class Database {
       await this.applyLocalRoot(downloadRoot)
       return
     }
-    await this.openLocal(target)
+    const previousFile = this.localFile
+    const previousRoot = this.localRoot
+    try {
+      await this.openLocal(target)
+    } catch (error) {
+      if (previousFile) {
+        try {
+          await this.openLocal(previousFile)
+          await this.applyLocalRoot(previousRoot)
+        } catch {
+          /* 保留打开目标本地库失败时的原始错误 */
+        }
+      }
+      throw error
+    }
     await this.applyLocalRoot(downloadRoot)
   }
 

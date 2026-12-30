@@ -16,6 +16,7 @@ import type {
   InteractionTask,
   InteractionTaskItem,
   LibraryPage,
+  LocalAccount,
   PlaybackPosition,
   Query,
   Theme,
@@ -50,6 +51,16 @@ export interface DownloadFileSpec {
   sizeBytes: number | null
   width: number | null
   height: number | null
+}
+
+export interface LocalAccountSnapshot {
+  accountId: string
+  platform: string
+  name: string
+  nickname: string | null
+  avatarUrl: string | null
+  remoteId: string | null
+  updatedAt: number
 }
 
 export interface WorkSeed {
@@ -90,9 +101,12 @@ export const LOCAL_STORAGE_METHODS: ReadonlySet<string> = new Set([
   'downloadAddToFolder',
   'downloadRemoveFromFolder',
   'downloadedOf',
-  'localLibraryImport',
   'localRootSet',
-  'localAccountClear'
+  'localAccountSync',
+  'localAccounts',
+  'localAccount',
+  'localAccountSummary',
+  'localAccountDeleteData'
 ])
 
 export interface DownloadItemMetaInput {
@@ -195,7 +209,11 @@ export interface Inputs {
   workListKind: { accountId: string; workId: string }
   workSeeds: { items: { platform: string; workId: string }[] }
   localRootSet: { root: string | null }
-  localAccountClear: { accountId: string }
+  localAccountSync: { accounts: LocalAccountSnapshot[] }
+  localAccounts: undefined
+  localAccount: { accountId: string }
+  localAccountSummary: { accountId: string }
+  localAccountDeleteData: { accountId: string }
   orphanSettingsClean: { accountIds: string[] }
   settingsClean: { exactKeys?: string[]; prefixes?: string[] }
 
@@ -203,7 +221,6 @@ export interface Inputs {
   savePlayback: { platform: string; workId: string; position: PlaybackPosition }
 
   downloadedOf: { items: { platform: string; workId: string }[] }
-  localLibraryImport: { file: string }
 
   downloadCreateTask: {
     id: string
@@ -367,7 +384,14 @@ export interface Replies {
   workListKind: 'likes' | 'favorites' | null
   workSeeds: WorkSeed[]
   localRootSet: null
-  localAccountClear: null
+  localAccountSync: null
+  localAccounts: LocalAccount[]
+  localAccount: LocalAccount | null
+  localAccountSummary: { count: number; totalBytes: number }
+  localAccountDeleteData: {
+    dirs: { workId: string; dirPath: string | null }[]
+    filePaths: string[]
+  }
   orphanSettingsClean: { removed: number }
   settingsClean: { removed: number }
 
@@ -375,7 +399,6 @@ export interface Replies {
   savePlayback: null
 
   downloadedOf: string[]
-  localLibraryImport: { items: number; files: number; folders: number }
 
   downloadCreateTask: DownloadTask
   downloadTasks: DownloadTask[]

@@ -15,11 +15,19 @@ import iconUrl from '../assets/icon.png'
 import { AccountAvatar } from './AccountAvatar'
 import { useAccountDrag } from './accountDrag'
 
-export type PageId = 'accounts' | 'likes' | 'favorites' | 'local' | 'tasks' | 'settings'
+export type PageId =
+  | 'accounts'
+  | 'likes'
+  | 'favorites'
+  | 'local'
+  | `local:${string}`
+  | 'tasks'
+  | 'settings'
 
-const ACCOUNT_TABS: { id: 'likes' | 'favorites'; label: string; icon: typeof Heart }[] = [
+const ACCOUNT_TABS: { id: 'likes' | 'favorites' | 'local'; label: string; icon: typeof Heart }[] = [
   { id: 'likes', label: '喜欢', icon: Heart },
-  { id: 'favorites', label: '收藏', icon: Bookmark }
+  { id: 'favorites', label: '收藏', icon: Bookmark },
+  { id: 'local', label: '本地', icon: Download }
 ]
 
 export function Sidebar(props: {
@@ -28,7 +36,7 @@ export function Sidebar(props: {
   page: PageId
   expandedAccounts: Set<string>
   onToggleAccount: (accountId: string) => void
-  onOpenAccountPage: (account: Account, target: 'likes' | 'favorites') => void
+  onOpenAccountPage: (account: Account, target: 'likes' | 'favorites' | 'local') => void
   onPage: (page: PageId) => void
   onAddAccount: () => void
   onReorderAccounts: (accountIds: string[]) => void
@@ -44,6 +52,10 @@ export function Sidebar(props: {
       snapshot.interactionTask?.status === 'waiting'
   }
   const accounts = snapshot.accounts
+  const liveIds = new Set(accounts.map((account) => account.id))
+  const localOrphans = snapshot.localAccounts.filter(
+    (account) => account.itemCount > 0 && !liveIds.has(account.accountId)
+  )
   const { dragClass, dragProps } = useAccountDrag(
     accounts.map((account) => account.id),
     props.onReorderAccounts
@@ -106,9 +118,10 @@ export function Sidebar(props: {
                 </button>
                 {open ? (
                   <div className="account-children">
-                    {ACCOUNT_TABS.filter((tab) => account.platform !== 'pixiv' || tab.id === 'favorites').map((tab) => {
+                    {ACCOUNT_TABS.filter((tab) => account.platform !== 'pixiv' || tab.id !== 'likes').map((tab) => {
                       const Icon = tab.icon
-                      const tabActive = active && page === tab.id
+                      const tabActive =
+                        tab.id === 'local' ? page === `local:${account.id}` : active && page === tab.id
                       return (
                         <button
                           key={tab.id}
@@ -126,7 +139,39 @@ export function Sidebar(props: {
               </div>
             )
           })}
-          {!accounts.length ? (
+          {localOrphans.map((account) => {
+            const open = expandedAccounts.has(account.accountId)
+            const displayName = account.nickname || account.name
+            const localPage: PageId = `local:${account.accountId}`
+            return (
+              <div className="account-node account-node-orphan" key={account.accountId}>
+                <button
+                  className={`account-toggle ${open ? 'open' : ''}`}
+                  onClick={() => props.onToggleAccount(account.accountId)}
+                  title={`${platformLabel(account.platform)} · ${displayName}（账号已删除，仅保留本地数据）`}
+                >
+                  <span className="drag-grip-spacer" aria-hidden />
+                  <AccountAvatar url={account.avatarUrl} label={platformLabel(account.platform)} />
+                  <span className="account-name ellipsis">
+                    {platformLabel(account.platform)} · {displayName}
+                  </span>
+                  <span className="account-orphan-badge">仅本地</span>
+                  <ChevronRight size={14} className="chevron" />
+                </button>
+                {open ? (
+                  <div className="account-children">
+                    <button
+                      className={`nav-subitem ${page === localPage ? 'active' : ''}`}
+                      onClick={() => props.onPage(localPage)}
+                    >
+                      <Download size={14} /> 本地
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            )
+          })}
+          {!accounts.length && !localOrphans.length ? (
             <div className="account-tree-empty">
               还没有账户，点击右上角 + 添加一个，这里会按「平台 · 用户名」显示。
             </div>

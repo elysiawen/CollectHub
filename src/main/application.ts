@@ -6,6 +6,7 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   commands,
   platformLabel,
+  type Account,
   type AuthorProfile,
   type AuthorTarget,
   type Command,
@@ -129,7 +130,8 @@ export class Application {
     this.auth = new AuthService({
       adapter: this.router,
       db: this.deps.db,
-      changed: () => this.notify()
+      changed: () => this.notify(),
+      accountBound: (account) => void this.syncLocalAccounts([account])
     })
     const onAuthRequired = (accountId: string, kind: 'login' | 'verification') => {
       void this.auth.start(accountId, kind)
@@ -172,6 +174,25 @@ export class Application {
     const accounts = await this.deps.db.call('accounts', undefined)
     for (const account of accounts) this.router.bindAccount(account.id, account.platform)
     this.preferencesCache = await this.deps.db.call('preferences', undefined)
+    await this.syncLocalAccounts(accounts)
+  }
+
+  private async syncLocalAccounts(accounts: Account[]): Promise<void> {
+    if (!accounts.length) return
+    const now = Date.now()
+    await this.deps.db
+      .call('localAccountSync', {
+        accounts: accounts.map((account) => ({
+          accountId: account.id,
+          platform: account.platform,
+          name: account.name,
+          nickname: account.nickname,
+          avatarUrl: account.avatarUrl,
+          remoteId: account.remoteId,
+          updatedAt: now
+        }))
+      })
+      .catch(() => undefined)
   }
 
   releasePlayerSession(sessionId: string): void {
@@ -213,7 +234,9 @@ export class Application {
     return root ? root : null
   }
 
-  private async pickDownloadRoot(ensureIdle = true): Promise<string | null> {
+  private async pickDownloadRoot(
+    ensureIdle = true
+  ): Promise<{ path: string; localLibraryExists: boolean } | null> {
     if (ensureIdle) {
       const tasks = await this.deps.db.call('downloadTasks', undefined)
       if (tasks.some((task) => task.status === 'waiting' || task.status === 'running')) {
@@ -234,6 +257,7 @@ export class Application {
     if (result.canceled || !result.filePaths[0]) return null
     const selected = result.filePaths[0]
     await fs.mkdir(selected, { recursive: true })
+    const localLibraryExists = existsSync(join(resolve(selected), 'local-library.db'))
     const previousRoot = this.preferencesCache?.downloadRoot ?? ''
     this.preferencesCache = await this.deps.db.call('updatePreferences', {
       downloadRoot: selected
@@ -250,9 +274,10 @@ export class Application {
       }
       throw error
     }
+    await this.syncLocalAccounts(await this.deps.db.call('accounts', undefined))
     this.libraryRevision += 1
     this.notify()
-    return selected
+    return { path: selected, localLibraryExists }
   }
 
   private contentPrefs(): DownloadContentPreferences {
@@ -301,6 +326,7 @@ export class Application {
     const favorites = activeAccountId
       ? await db.call('favorites', { accountId: activeAccountId })
       : null
+    const localAccounts = await db.call('localAccounts', undefined).catch(() => [])
     const tasks = await db.call('downloadTasks', undefined)
     const activeTasks = tasks
       .filter((task) => ['waiting', 'running', 'paused'].includes(task.status))
@@ -319,6 +345,7 @@ export class Application {
     return {
       platform: activeAccount?.platform ?? 'douyin',
       accounts,
+      localAccounts,
       activeAccountId,
       engine: this.router.engineState(activeAccountId),
       authentication: this.auth.getState(),
@@ -403,6 +430,7 @@ export class Application {
         })
         this.router.bindAccount(account.id, account.platform)
         await db.call('setting', { key: ACTIVE_ACCOUNT_KEY, value: account.id })
+        await this.syncLocalAccounts([account])
         this.notify()
         return account
       }
@@ -414,6 +442,7 @@ export class Application {
       }
       case 'renameAccount': {
         const account = await db.call('renameAccount', input)
+        await this.syncLocalAccounts([account])
         this.notify()
         return account
       }
@@ -452,6 +481,12 @@ export class Application {
             '该账号有未完成的取消任务，请先停止任务后再删除账号。'
           )
         }
+        if (input.deleteLocalData) {
+          const removed = await db.call('localAccountDeleteData', { accountId: account.id })
+          await this.removeLocalFiles(removed.filePaths, removed.dirs)
+        } else {
+          await this.syncLocalAccounts([account])
+        }
         closeAccountBrowserWindow(account.id)
         this.collection.cancelAccount(account.id)
         this.favorites.cancelAccount(account.id)
@@ -459,12 +494,15 @@ export class Application {
         if (this.auth.isActiveFor(account.id)) this.auth.cancel()
         await db.call('deleteAccount', { accountId: account.id })
         await this.router.clearStorage(account.id).catch(() => undefined)
-        await db.call('localAccountClear', { accountId: account.id }).catch(() => undefined)
         this.router.forgetAccount(account.id)
         this.libraryRevision += 1
         this.notify()
         return null
       }
+      case 'accountLocalSummary':
+        return await db
+          .call('localAccountSummary', { accountId: input.accountId })
+          .catch(() => ({ count: 0, totalBytes: 0 }))
       case 'login': {
         await db.call('account', { accountId: input.accountId })
         await this.auth.start(input.accountId, 'login')
@@ -485,6 +523,7 @@ export class Application {
             avatarUrl: identity.avatarUrl,
             verifiedAt: Date.now()
           })
+          await this.syncLocalAccounts([updated])
           this.notify()
           return updated
         } catch (error) {
@@ -602,39 +641,8 @@ export class Application {
       case 'closeToTray':
         this.closeToTrayEnabled = input.enabled
         return null
-      case 'chooseDownloadRoot': {
-        const selected = await this.pickDownloadRoot()
-        return selected ? { path: selected } : null
-      }
-      case 'importLocalLibrary': {
-        const tasks = await db.call('downloadTasks', undefined)
-        if (tasks.some((task) => task.status === 'waiting' || task.status === 'running')) {
-          throw new AppError(
-            'DOWNLOAD_BUSY',
-            '有下载任务正在进行，请先暂停或停止下载后再导入本地库。'
-          )
-        }
-        const parent = this.deps.parent()
-        const currentLocalFile = this.deps.db.localFilePath?.()
-        const options: Electron.OpenDialogOptions = {
-          title: '导入 CollectHub 本地库数据库',
-          defaultPath: currentLocalFile ? join(currentLocalFile, '..') : this.deps.userData,
-          properties: ['openFile'],
-          filters: [
-            { name: 'CollectHub 本地库', extensions: ['db', 'sqlite', 'sqlite3'] },
-            { name: '所有文件', extensions: ['*'] }
-          ]
-        }
-        const result = parent
-          ? await dialog.showOpenDialog(parent, options)
-          : await dialog.showOpenDialog(options)
-        if (result.canceled || !result.filePaths[0]) return null
-        const selected = result.filePaths[0]
-        const summary = await db.call('localLibraryImport', { file: selected })
-        this.libraryRevision += 1
-        this.notify(true)
-        return { path: selected, ...summary }
-      }
+      case 'chooseDownloadRoot':
+        return this.pickDownloadRoot()
       case 'openFolder': {
         if (input.target === 'data') {
           await shell.openPath(this.deps.userData)
@@ -787,7 +795,15 @@ export class Application {
           const account = await db
             .call('account', { accountId: detail.item.sourceAccountId })
             .catch(() => null)
-          if (account) detail.accountName = account.name
+          if (account) {
+            detail.accountName = account.name
+          } else {
+            const localAccount = await db
+              .call('localAccount', { accountId: detail.item.sourceAccountId })
+              .catch(() => null)
+            if (localAccount)
+              detail.accountName = localAccount.nickname || localAccount.name
+          }
         }
         detail.progress =
           (await db
@@ -923,29 +939,37 @@ export class Application {
         throw new AppError('DOWNLOAD_BUSY', '该作品仍在下载任务中，请先暂停或停止任务后再删除。')
     }
     const removed = await db.call('downloadDeleteItem', { platform, workId })
-    const root = this.downloadRoot()
-    const normalizedRoot = root ? resolve(root) : null
-    for (const filePath of removed.filePaths) {
-      await fs.unlink(filePath).catch(() => undefined)
-      await fs.unlink(`${filePath}.part`).catch(() => undefined)
-    }
-    if (removed.dirPath && isAbsolute(removed.dirPath) && basename(removed.dirPath) === workId) {
-      const insideRoot = normalizedRoot
-        ? removed.dirPath.startsWith(normalizedRoot + sep) || removed.dirPath === normalizedRoot
-        : false
-      if (insideRoot || !root) {
-        await fs.rm(removed.dirPath, { recursive: true, force: true }).catch(() => undefined)
-        const parent = join(removed.dirPath, '..')
-        try {
-          if (statSync(parent).isDirectory()) await fs.rmdir(parent).catch(() => undefined)
-        } catch {
-          /* ignore */
-        }
-      }
-    }
+    await this.removeLocalFiles(removed.filePaths, [{ workId, dirPath: removed.dirPath }])
     this.libraryRevision += 1
     this.notify()
     return null
+  }
+
+  private async removeLocalFiles(
+    filePaths: string[],
+    dirs: { workId: string; dirPath: string | null }[]
+  ): Promise<void> {
+    for (const filePath of filePaths) {
+      await fs.unlink(filePath).catch(() => undefined)
+      await fs.unlink(`${filePath}.part`).catch(() => undefined)
+    }
+    const root = this.downloadRoot()
+    const normalizedRoot = root ? resolve(root) : null
+    for (const entry of dirs) {
+      const dirPath = entry.dirPath
+      if (!dirPath || !isAbsolute(dirPath) || basename(dirPath) !== entry.workId) continue
+      const insideRoot = normalizedRoot
+        ? dirPath.startsWith(normalizedRoot + sep) || dirPath === normalizedRoot
+        : false
+      if (!insideRoot && root) continue
+      await fs.rm(dirPath, { recursive: true, force: true }).catch(() => undefined)
+      const parent = join(dirPath, '..')
+      try {
+        if (statSync(parent).isDirectory()) await fs.rmdir(parent).catch(() => undefined)
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   async shutdown(): Promise<void> {

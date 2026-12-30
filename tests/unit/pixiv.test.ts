@@ -444,6 +444,55 @@ describe('Pixiv AJAX errors', () => {
   })
 })
 
+describe('PixivAdapter media auth hints', () => {
+  const restrictedDetail = {
+    illustId: '138401441',
+    illustType: 0,
+    illustTitle: '受限作品',
+    createDate: '2025-12-09T03:48:00+00:00',
+    userId: '98558903',
+    userName: '作者',
+    urls: { original: null, regular: null, small: null, thumb: null },
+    pageCount: 11,
+    tags: []
+  }
+
+  function createAdapter(readIdentity: () => Promise<unknown>) {
+    const engine = {
+      fetchAjax: async (_accountId: string, path: string) => {
+        if (path.includes('/pages')) {
+          return { status: 404, url: '', json: { error: true, message: '', body: [] }, text: '' }
+        }
+        return {
+          status: 200,
+          url: '',
+          json: { error: false, message: '', body: restrictedDetail },
+          text: ''
+        }
+      },
+      readIdentity
+    } as unknown as ConstructorParameters<typeof PixivAdapter>[0]
+    return new PixivAdapter(engine)
+  }
+
+  it('reports an expired login when the image URLs are empty', async () => {
+    const adapter = createAdapter(async () => {
+      throw new AppError('AUTH_REQUIRED', '尚未取得 Pixiv 登录身份。')
+    })
+    await expect(adapter.fetchMedia('account', '138401441')).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED',
+      message: 'Pixiv 登录状态已失效，请打开 Pixiv 窗口重新登录。'
+    })
+  })
+
+  it('explains restricted works when the login is still valid', async () => {
+    const adapter = createAdapter(async () => ({ loggedIn: true, userId: '1' }))
+    await expect(adapter.fetchMedia('account', '138401441')).rejects.toMatchObject({
+      code: 'WORK_UNAVAILABLE'
+    })
+  })
+})
+
 describe('PixivAdapter unfavorite', () => {
   function createAdapter(detailBody: Record<string, unknown>, deleteResponse?: unknown) {
     const calls: Array<{
