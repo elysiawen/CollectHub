@@ -11,7 +11,7 @@ export function AccountAvatar(props: { url: string | null; label: string; large?
   if (props.url && !failed) {
     return (
       <span className={className}>
-        <img src={props.url} alt="" onError={() => setFailed(true)} />
+        <img src={props.url} alt="" draggable={false} onError={() => setFailed(true)} />
       </span>
     )
   }

@@ -2265,9 +2265,47 @@ textarea.input {
   margin-right: -4px;
 }
 .account-node {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.drag-grip {
+  color: var(--muted);
+  opacity: 0.4;
+  flex: none;
+  cursor: grab;
+  transition: opacity 0.14s ease;
+}
+.account-node:hover .drag-grip,
+.account-card:hover .drag-grip {
+  opacity: 0.9;
+}
+.account-node.is-dragging,
+.account-card.is-dragging {
+  opacity: 0.45;
+}
+.account-node.drop-before::before,
+.account-node.drop-after::after,
+.account-card.drop-before::before,
+.account-card.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.account-node.drop-before::before,
+.account-card.drop-before::before {
+  top: -2px;
+}
+.account-node.drop-after::after,
+.account-card.drop-after::after {
+  bottom: -2px;
 }
 .account-toggle {
   display: flex;

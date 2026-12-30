@@ -7,7 +7,7 @@ import type { QueueEntry } from './Player'
 
 const SORT_OPTIONS: SortOption[] = [
   { value: 'published', label: '按发布时间' },
-  { value: 'liked', label: '按点赞先后' }
+  { value: 'liked', label: '按点赞时间' }
 ]
 
 export function LikesPage(props: {

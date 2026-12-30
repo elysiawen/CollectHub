@@ -602,7 +602,42 @@ export class Store {
   // ---------------------------------------------------------------- accounts
 
   accounts(): Account[] {
-    return this.rows('SELECT * FROM accounts ORDER BY createdAt ASC, id ASC').map(mapAccount)
+    const list = this.rows('SELECT * FROM accounts ORDER BY createdAt ASC, id ASC').map(mapAccount)
+    const raw = this.setting('accountOrder')
+    if (!raw) return list
+    let order: unknown
+    try {
+      order = JSON.parse(raw)
+    } catch {
+      return list
+    }
+    if (!Array.isArray(order)) return list
+    const position = new Map<string, number>()
+    for (const id of order) {
+      if (typeof id === 'string' && !position.has(id)) position.set(id, position.size)
+    }
+    return [...list].sort((a, b) => {
+      const ai = position.get(a.id)
+      const bi = position.get(b.id)
+      if (ai === undefined && bi === undefined) return 0
+      if (ai === undefined) return 1
+      if (bi === undefined) return -1
+      return ai - bi
+    })
+  }
+
+  reorderAccounts(input: { accountIds: string[] }): Account[] {
+    return this.tx(() => {
+      const known = new Set(this.rows('SELECT id FROM accounts').map((row) => String(row.id)))
+      const seen = new Set<string>()
+      for (const id of input.accountIds) {
+        if (!known.has(id) || seen.has(id))
+          throw new AppError('INVALID_INPUT', '账号排序参数无效。')
+        seen.add(id)
+      }
+      this.setSetting('accountOrder', JSON.stringify(input.accountIds))
+      return this.accounts()
+    })
   }
 
   createAccount(input: { id: string; platform: string; name: string; now: number }): Account {
@@ -625,8 +660,8 @@ export class Store {
       this.deleteSetting(`likeSeq:${input.accountId}`)
       const activeAccountId = this.setting('activeAccountId')
       if (activeAccountId === input.accountId) {
-        const next = this.row('SELECT id FROM accounts ORDER BY createdAt ASC, id ASC LIMIT 1')
-        if (next) this.setSetting('activeAccountId', String(next.id))
+        const next = this.accounts()[0]
+        if (next) this.setSetting('activeAccountId', next.id)
         else this.deleteSetting('activeAccountId')
       }
       this.db
@@ -1409,15 +1444,20 @@ export class Store {
   }
 
   private orderFor(input: Filter, firstSeen: string): string {
+    const asc = input.sortDir === 'asc'
     if (input.scope === 'likes' && input.sort === 'liked')
-      return 'ai.listRun DESC, ai.likeOrder ASC, w.id DESC'
+      return asc
+        ? 'ai.listRun ASC, ai.likeOrder DESC, w.id ASC'
+        : 'ai.listRun DESC, ai.likeOrder ASC, w.id DESC'
     if (input.scope === 'favorites' && input.sort === 'collected')
-      return 'si.listRun DESC, si.favoriteOrder ASC, w.id DESC'
+      return asc
+        ? 'si.listRun ASC, si.favoriteOrder DESC, w.id ASC'
+        : 'si.listRun DESC, si.favoriteOrder ASC, w.id DESC'
     if (input.scope === 'folder' && input.sort === 'collected')
-      return 'sm.folderOrder ASC, w.id DESC'
+      return asc ? 'sm.folderOrder DESC, w.id ASC' : 'sm.folderOrder ASC, w.id DESC'
     if (input.sort === 'collected' || input.sort === 'liked')
-      return `${firstSeen} DESC, w.id DESC`
-    return 'w.publishedAt DESC, w.id DESC'
+      return asc ? `${firstSeen} ASC, w.id ASC` : `${firstSeen} DESC, w.id DESC`
+    return asc ? 'w.publishedAt ASC, w.id ASC' : 'w.publishedAt DESC, w.id DESC'
   }
 
   private applyTimeFilters(
@@ -1667,8 +1707,8 @@ export class Store {
       }
       const activeAccountId = this.setting('activeAccountId')
       if (activeAccountId && !keep.has(activeAccountId)) {
-        const next = this.row('SELECT id FROM accounts ORDER BY createdAt ASC, id ASC LIMIT 1')
-        if (next) this.setSetting('activeAccountId', String(next.id))
+        const next = this.accounts()[0]
+        if (next) this.setSetting('activeAccountId', next.id)
         else this.deleteSetting('activeAccountId')
         removed += 1
       }
@@ -1748,6 +1788,8 @@ export class Store {
 
       case 'accounts':
         return this.accounts()
+      case 'reorderAccounts':
+        return this.reorderAccounts(input)
       case 'account':
         return this.account(input.accountId)
       case 'createAccount':

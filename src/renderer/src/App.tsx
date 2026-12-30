@@ -286,6 +286,28 @@ export function App() {
     }
   }
 
+  const handleReorderAccounts = (accountIds: string[]) => {
+    setSnapshot((previous) => {
+      if (!previous) return previous
+      const byId = new Map(previous.accounts.map((account) => [account.id, account]))
+      const next = accountIds
+        .map((id) => byId.get(id))
+        .filter((account): account is Account => !!account)
+      if (
+        next.length !== previous.accounts.length ||
+        new Set(accountIds).size !== previous.accounts.length
+      )
+        return previous
+      return { ...previous, accounts: next }
+    })
+    void call('reorderAccounts', { accountIds }).catch((error) => {
+      notify(errorMessage(error), 'error')
+      void call('snapshot', {})
+        .then((next) => setSnapshot(next))
+        .catch(() => undefined)
+    })
+  }
+
   const handleRename = async (name: string) => {
     if (!renameTarget) return
     setDialogBusy(true)
@@ -385,6 +407,7 @@ export function App() {
         onOpenAccountPage={(account, target) => void handleOpenAccountPage(account, target)}
         onPage={setPage}
         onAddAccount={() => setAddOpen(true)}
+        onReorderAccounts={handleReorderAccounts}
       />
       <main className="main">
         {auth ? (
@@ -440,6 +463,7 @@ export function App() {
               onLogin={(account) => void handleLogin(account)}
               onRename={(account) => setRenameTarget(account)}
               onRemove={(account) => setRemoveTarget(account)}
+              onReorderAccounts={handleReorderAccounts}
             />
           ) : null}
           {page === 'likes' ? (

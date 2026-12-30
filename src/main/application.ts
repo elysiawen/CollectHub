@@ -417,6 +417,11 @@ export class Application {
         this.notify()
         return account
       }
+      case 'reorderAccounts': {
+        const accounts = await db.call('reorderAccounts', input)
+        this.notify()
+        return accounts
+      }
       case 'removeAccount': {
         const account = await db.call('account', { accountId: input.accountId })
         const tasks = await db.call('downloadTasks', undefined)

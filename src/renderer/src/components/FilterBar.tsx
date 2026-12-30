@@ -9,6 +9,7 @@ export interface Filters {
   year: number | 'unknown' | null
   month: number | null
   sort: 'published' | 'collected' | 'liked' | 'downloaded'
+  sortDir: 'asc' | 'desc'
 }
 
 export const defaultFilters: Filters = {
@@ -18,7 +19,8 @@ export const defaultFilters: Filters = {
   mediaType: 'all',
   year: null,
   month: null,
-  sort: 'published'
+  sort: 'published',
+  sortDir: 'desc'
 }
 
 export function filtersToQuery(filters: Filters): Record<string, unknown> {
@@ -29,7 +31,8 @@ export function filtersToQuery(filters: Filters): Record<string, unknown> {
     mediaType: filters.mediaType,
     year: filters.year,
     month: filters.month,
-    sort: filters.sort
+    sort: filters.sort,
+    sortDir: filters.sortDir
   }
 }
 
@@ -41,7 +44,8 @@ export function isDefaultFilters(filters: Filters): boolean {
     filters.mediaType === 'all' &&
     filters.year === null &&
     filters.month === null &&
-    filters.sort === 'published'
+    filters.sort === 'published' &&
+    filters.sortDir === 'desc'
   )
 }
 
@@ -184,6 +188,18 @@ export function FilterBar(props: {
               {option.label}
             </option>
           ))}
+        </select>
+        <select
+          className="select filter-sort-dir"
+          value={filters.sortDir}
+          onChange={(event) =>
+            onChange({ ...filters, sortDir: event.target.value as Filters['sortDir'] })
+          }
+          title="排序方向"
+          aria-label="排序方向"
+        >
+          <option value="desc">降序</option>
+          <option value="asc">升序</option>
         </select>
         <button
           className="icon-btn filter-reset"

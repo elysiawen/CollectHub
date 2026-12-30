@@ -15,7 +15,7 @@ import { readLocal, writeLocal } from '../localStore'
 
 const SORT_OPTIONS: SortOption[] = [
   { value: 'published', label: '按发布时间' },
-  { value: 'collected', label: '按收藏先后' }
+  { value: 'collected', label: '按收藏时间' }
 ]
 
 function FolderSelect(props: {

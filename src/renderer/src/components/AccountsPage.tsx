@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Globe, LogIn, Pencil, Plus, RefreshCw, Trash2, Users } from 'lucide-react'
+import { Globe, GripVertical, LogIn, Pencil, Plus, RefreshCw, Trash2, Users } from 'lucide-react'
 import type { Account, Snapshot } from '../../../shared/contracts'
 import { platformLabel } from '../../../shared/contracts'
 import { call, errorMessage } from '../api'
 import { formatDateTime } from '../format'
 import { AccountAvatar } from './AccountAvatar'
+import { useAccountDrag } from './accountDrag'
 
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
 
@@ -16,10 +17,15 @@ export function AccountsPage(props: {
   onLogin: (account: Account) => void
   onRename: (account: Account) => void
   onRemove: (account: Account) => void
+  onReorderAccounts: (accountIds: string[]) => void
 }) {
   const { snapshot, activeAccountId } = props
   const [counts, setCounts] = useState<Record<string, { likes: number; favorites: number }>>({})
   const [refreshingId, setRefreshingId] = useState<string | null>(null)
+  const { dragClass, dragProps } = useAccountDrag(
+    snapshot.accounts.map((account) => account.id),
+    props.onReorderAccounts
+  )
 
   const refreshProfile = async (account: Account) => {
     if (refreshingId) return
@@ -103,8 +109,13 @@ export function AccountsPage(props: {
             const displayName = account.nickname || account.name
             const count = counts[account.id]
             return (
-              <div className={`account-card ${active ? 'active' : ''}`} key={account.id}>
+              <div
+                className={`account-card ${active ? 'active' : ''} ${dragClass(account.id)}`}
+                key={account.id}
+                {...dragProps(account.id)}
+              >
                 <div className="account-card-head">
+                  <GripVertical size={15} className="drag-grip" aria-hidden />
                   <AccountAvatar url={account.avatarUrl} label={platformLabel(account.platform)} large />
                   <div className="account-card-title">
                     <b className="ellipsis">

@@ -124,6 +124,7 @@ export interface Inputs {
   sqliteVersion: undefined
   close: undefined
   accounts: undefined
+  reorderAccounts: { accountIds: string[] }
   createAccount: { id: string; platform: string; name: string; now: number }
   renameAccount: { accountId: string; name: string }
   deleteAccount: { accountId: string }
@@ -329,6 +330,7 @@ export interface Replies {
   sqliteVersion: string
   close: null
   accounts: Account[]
+  reorderAccounts: Account[]
   createAccount: Account
   renameAccount: Account
   deleteAccount: null

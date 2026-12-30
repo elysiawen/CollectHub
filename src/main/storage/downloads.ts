@@ -737,10 +737,11 @@ export class DownloadStore {
       params.push(input.month)
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+    const dir = input.sortDir === 'asc' ? 'ASC' : 'DESC'
     const order =
       input.sort === 'downloaded'
-        ? 'COALESCE(d.completedAt, d.updatedAt) DESC, d.workId DESC'
-        : 'd.publishedAt DESC, d.workId DESC'
+        ? `COALESCE(d.completedAt, d.updatedAt) ${dir}, d.workId ${dir}`
+        : `d.publishedAt ${dir}, d.workId ${dir}`
     const total = Number(
       (this.db.prepare(`SELECT count(*) AS n FROM local_items d ${where}`).get(...params) as Row).n
     )

@@ -2,6 +2,7 @@ import {
   Bookmark,
   ChevronRight,
   Download,
+  GripVertical,
   Heart,
   ListVideo,
   Plus,
@@ -12,6 +13,7 @@ import type { Account, Snapshot } from '../../../shared/contracts'
 import { platformLabel } from '../../../shared/contracts'
 import iconUrl from '../assets/icon.png'
 import { AccountAvatar } from './AccountAvatar'
+import { useAccountDrag } from './accountDrag'
 
 export type PageId = 'accounts' | 'likes' | 'favorites' | 'local' | 'tasks' | 'settings'
 
@@ -29,6 +31,7 @@ export function Sidebar(props: {
   onOpenAccountPage: (account: Account, target: 'likes' | 'favorites') => void
   onPage: (page: PageId) => void
   onAddAccount: () => void
+  onReorderAccounts: (accountIds: string[]) => void
 }) {
   const { snapshot, page, activeAccountId, expandedAccounts } = props
   const dots: Partial<Record<PageId, boolean>> = {
@@ -41,6 +44,10 @@ export function Sidebar(props: {
       snapshot.interactionTask?.status === 'waiting'
   }
   const accounts = snapshot.accounts
+  const { dragClass, dragProps } = useAccountDrag(
+    accounts.map((account) => account.id),
+    props.onReorderAccounts
+  )
 
   return (
     <aside className="sidebar">
@@ -77,7 +84,11 @@ export function Sidebar(props: {
             const active = account.id === activeAccountId
             const displayName = account.nickname || account.name
             return (
-              <div className="account-node" key={account.id}>
+              <div
+                className={`account-node ${dragClass(account.id)}`}
+                key={account.id}
+                {...dragProps(account.id)}
+              >
                 <button
                   className={`account-toggle ${open ? 'open' : ''} ${active ? 'active' : ''}`}
                   onClick={() => props.onToggleAccount(account.id)}
@@ -85,6 +96,7 @@ export function Sidebar(props: {
                     account.remoteId ? '' : '（未登录）'
                   }`}
                 >
+                  <GripVertical size={13} className="drag-grip" aria-hidden />
                   <AccountAvatar url={account.avatarUrl} label={platformLabel(account.platform)} />
                   <span className="account-name ellipsis">
                     {platformLabel(account.platform)} · {displayName}

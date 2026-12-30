@@ -42,7 +42,8 @@ export const filterSchema = z.object({
     .nullable()
     .default(null),
   month: z.number().int().min(1).max(12).nullable().default(null),
-  sort: z.enum(['published', 'collected', 'liked', 'downloaded']).default('published')
+  sort: z.enum(['published', 'collected', 'liked', 'downloaded']).default('published'),
+  sortDir: z.enum(['asc', 'desc']).default('desc')
 })
 export const querySchema = filterSchema.extend({
   offset: z.number().int().min(0).max(2_000_000).default(0),
@@ -66,6 +67,7 @@ export const commands = {
   createAccount: z.object({ platform: platformSchema.default('douyin'), name: z.string().trim().min(1).max(40) }),
   switchAccount: z.object({ accountId: idSchema }),
   renameAccount: z.object({ accountId: idSchema, name: z.string().trim().min(1).max(40) }),
+  reorderAccounts: z.object({ accountIds: z.array(idSchema).min(1).max(1000) }),
   removeAccount: z.object({ accountId: idSchema }),
   login: z.object({ accountId: idSchema }),
   cancelAuth: z.object({}),
@@ -575,6 +577,7 @@ export interface Outputs {
   createAccount: Account
   switchAccount: null
   renameAccount: Account
+  reorderAccounts: Account[]
   removeAccount: null
   login: null
   cancelAuth: null

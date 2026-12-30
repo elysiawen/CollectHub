@@ -172,6 +172,47 @@ describe('Store accounts and preferences', () => {
     expect(store.call('setting', { key: 'activeAccountId' })).toBeNull()
   })
 
+  it('persists custom account order and appends new accounts', () => {
+    const store = createStore()
+    const first = randomUUID()
+    const second = randomUUID()
+    const third = randomUUID()
+    store.call('createAccount', { id: first, platform: 'douyin', name: '甲', now: 1000 })
+    store.call('createAccount', { id: second, platform: 'douyin', name: '乙', now: 2000 })
+    store.call('createAccount', { id: third, platform: 'xhs', name: '丙', now: 3000 })
+    expect((store.call('accounts') as Account[]).map((account) => account.id)).toEqual([
+      first,
+      second,
+      third
+    ])
+
+    const reordered = store.call('reorderAccounts', {
+      accountIds: [third, first, second]
+    }) as Account[]
+    expect(reordered.map((account) => account.id)).toEqual([third, first, second])
+    expect((store.call('accounts') as Account[]).map((account) => account.id)).toEqual([
+      third,
+      first,
+      second
+    ])
+
+    const fourth = randomUUID()
+    store.call('createAccount', { id: fourth, platform: 'pixiv', name: '丁', now: 4000 })
+    expect((store.call('accounts') as Account[]).map((account) => account.id)).toEqual([
+      third,
+      first,
+      second,
+      fourth
+    ])
+
+    expect(() =>
+      store.call('reorderAccounts', { accountIds: [first, first] })
+    ).toThrow(/排序参数无效/)
+    expect(() =>
+      store.call('reorderAccounts', { accountIds: [first, randomUUID()] })
+    ).toThrow(/排序参数无效/)
+  })
+
   it('cleans legacy settings by key and prefix while keeping download settings', () => {
     const store = createStore()
     store.call('theme', { theme: 'dark' })
@@ -250,6 +291,22 @@ describe('Store like collection', () => {
     ).toEqual(['101', '102', '103'])
     expect(
       (store.call('matchingWorks', byLike) as Work[]).map((work) => work.id)
+    ).toEqual(['101', '102', '103'])
+    expect(
+      (
+        store.call(
+          'query',
+          queryInput({ accountId, sort: 'liked', sortDir: 'asc' })
+        ) as LibraryPage
+      ).items.map((work) => work.id)
+    ).toEqual(['103', '102', '101'])
+    expect(
+      (
+        store.call(
+          'query',
+          queryInput({ accountId, sort: 'published', sortDir: 'asc' })
+        ) as LibraryPage
+      ).items.map((work) => work.id)
     ).toEqual(['101', '102', '103'])
 
     const searched = store.call(
@@ -403,6 +460,22 @@ describe('Store like collection', () => {
     expect(task.reason).toContain('遇到已采集')
     const likes = store.call('query', queryInput({ accountId, sort: 'liked' })) as LibraryPage
     expect(likes.items.map((work) => work.id)).toEqual(['103', '104', '101', '102'])
+    const oldestLikes = store.call(
+      'query',
+      queryInput({ accountId, sort: 'liked', sortDir: 'asc' })
+    ) as LibraryPage
+    expect(oldestLikes.items.map((work) => work.id)).toEqual(['102', '101', '104', '103'])
+    // Legacy databases may hold the initial full scan in listRun 0.
+    ;(store.online as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+      .prepare('UPDATE account_items SET listRun=0 WHERE accountId=? AND workId IN (?,?)')
+      .run(accountId, '101', '102')
+    const legacyDesc = store.call('query', queryInput({ accountId, sort: 'liked' })) as LibraryPage
+    expect(legacyDesc.items.map((work) => work.id)).toEqual(['103', '104', '101', '102'])
+    const legacyAsc = store.call(
+      'query',
+      queryInput({ accountId, sort: 'liked', sortDir: 'asc' })
+    ) as LibraryPage
+    expect(legacyAsc.items.map((work) => work.id)).toEqual(['102', '101', '104', '103'])
     expect(store.call('checkpoint', { accountId })).toEqual({ cursor: '0', hasMore: false })
   })
 })
@@ -513,6 +586,21 @@ describe('Store favorites and folders', () => {
       queryInput({ scope: 'folder', accountId, folderId: '55' })
     ) as LibraryPage
     expect(folderPage.items.map((work) => work.id)).toEqual(['203', '201'])
+    const folderAsc = store.call(
+      'query',
+      queryInput({ scope: 'folder', accountId, folderId: '55', sort: 'collected', sortDir: 'asc' })
+    ) as LibraryPage
+    expect(folderAsc.items.map((work) => work.id)).toEqual(['203', '201'])
+    const folderDesc = store.call(
+      'query',
+      queryInput({ scope: 'folder', accountId, folderId: '55', sort: 'collected', sortDir: 'desc' })
+    ) as LibraryPage
+    expect(folderDesc.items.map((work) => work.id)).toEqual(['201', '203'])
+    const favoritesPublishedAsc = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId, sort: 'published', sortDir: 'asc' })
+    ) as LibraryPage
+    expect(favoritesPublishedAsc.items.map((work) => work.id)).toEqual(['201', '202', '203'])
 
     const nextTaskId = randomUUID()
     let nextTask = store.call('favoritesCreate', { accountId, id: nextTaskId }) as FavoritesTask
@@ -621,6 +709,16 @@ describe('Store favorites and folders', () => {
     ) as LibraryPage
     expect(all.total).toBe(4)
     expect(all.items.map((work) => work.id)).toEqual(['203', '204', '201', '202'])
+    const oldest = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId, sort: 'collected', sortDir: 'asc' })
+    ) as LibraryPage
+    expect(oldest.items.map((work) => work.id)).toEqual(['202', '201', '204', '203'])
+    const publishedAsc = store.call(
+      'query',
+      queryInput({ scope: 'favorites', accountId, sort: 'published', sortDir: 'asc' })
+    ) as LibraryPage
+    expect(publishedAsc.items.map((work) => work.id)).toEqual(['201', '202', '203', '204'])
   })
 })
 
