@@ -12,6 +12,7 @@ import {
   Trash2
 } from 'lucide-react'
 import {
+  MAX_PLAYER_QUEUE as MAX_QUEUE,
   type AuthorProfile,
   type AuthorTarget,
   type DownloadItemInfo,
@@ -33,7 +34,6 @@ import { readAuthorProfileOnline, useLocalCoverMode } from '../uiPrefs'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 50
-const MAX_QUEUE = 2000
 
 type Tab = 'online' | 'local'
 
@@ -328,70 +328,20 @@ export function AuthorPage(props: {
     }
   }
 
-  const queryAllLocal = async (): Promise<DownloadItemInfo[]> => {
-    const list: DownloadItemInfo[] = []
-    let nextOffset = 0
-    while (true) {
-      const page = await call('downloadQuery', {
-        scope: 'downloads',
-        ...filtersToQuery(filters),
-        platform: target.platform,
-        ...(target.authorId ? { authorId: target.authorId } : { author: target.author }),
-        offset: nextOffset,
-        limit: 120
-      })
-      list.push(...page.items)
-      nextOffset += page.items.length
-      if (!page.items.length || nextOffset >= page.total) break
-    }
-    return list
-  }
-
   const openLocal = async (item: DownloadItemInfo) => {
     try {
-      const detail = await call('downloadItem', {
-        platform: item.platform,
-        workId: item.workId
+      const message = await call('openLocalPlayer', {
+        item: { platform: item.platform, workId: item.workId },
+        libraryId: localData?.libraryId,
+        authorName,
+        filter: {
+          scope: 'downloads',
+          ...filtersToQuery(filters),
+          platform: target.platform,
+          ...(target.authorId ? { authorId: target.authorId } : { author: target.author })
+        }
       })
-      const playable = detail.files.some(
-        (file) =>
-          file.status === 'completed' &&
-          file.url &&
-          ['video', 'image', 'live', 'cover'].includes(file.kind)
-      )
-      if (!playable) {
-        notify(
-          detail.files.some((file) => file.status === 'completed' && file.kind === 'archive')
-            ? '动图压缩包已下载，但暂不支持直接播放，请右键打开文件夹查看。'
-            : '该作品还没有可播放的本地文件。',
-          'info'
-        )
-        return
-      }
-      let queue: DownloadItemInfo[] = []
-      try {
-        queue = (await queryAllLocal()).filter((entry) => entry.completedFiles > 0)
-      } catch {
-        queue = []
-      }
-      const isCurrent = (entry: DownloadItemInfo) =>
-        entry.platform === item.platform && entry.workId === item.workId
-      let startIndex = queue.findIndex(isCurrent)
-      if (startIndex < 0) {
-        queue = [item, ...queue]
-        startIndex = 0
-      }
-      const entries = queue.map((entry) => ({
-        platform: entry.platform,
-        workId: entry.workId,
-        title: entry.title,
-        author: authorName || entry.author,
-        coverUrl: entry.coverUrl,
-        accountId: null,
-        local: true
-      }))
-      const capped = capQueue(entries, startIndex)
-      onPlay(capped.entries, capped.index)
+      if (message) notify(message, 'info')
     } catch (error) {
       notify(errorMessage(error), 'error')
     }

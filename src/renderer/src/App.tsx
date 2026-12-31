@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
-import { PLATFORMS, platformLabel, type Account, type Snapshot, type Theme } from '../../shared/contracts'
+import { MAX_PLAYER_QUEUE, PLATFORMS, platformLabel, type Account, type Snapshot, type Theme } from '../../shared/contracts'
 import { call, errorMessage } from './api'
 import iconUrl from './assets/icon.png'
 import { Sidebar, type PageId } from './components/Sidebar'
@@ -416,7 +416,7 @@ export function App() {
 
   const openPlayer = useCallback(async (entries: QueueEntry[], startIndex: number) => {
     if (!entries.length) return
-    const maxQueue = 2000
+    const maxQueue = MAX_PLAYER_QUEUE
     let queue = entries
     let index = Math.max(0, Math.min(startIndex, entries.length - 1))
     if (queue.length > maxQueue) {
@@ -566,7 +566,7 @@ export function App() {
             />
           ) : null}
           {page === 'local' ? (
-            <LocalLibraryPage snapshot={snapshot} notify={notify} onPlay={openPlayer} />
+            <LocalLibraryPage snapshot={snapshot} notify={notify} />
           ) : null}
           {page.startsWith('local:')
             ? (() => {
@@ -594,7 +594,6 @@ export function App() {
                   <LocalLibraryPage
                     snapshot={snapshot}
                     notify={notify}
-                    onPlay={openPlayer}
                     lockedAccount={lockedAccount}
                   />
                 ) : null

@@ -113,20 +113,23 @@ export class Database {
     return this.localFile
   }
 
-  private async openLocal(file: string): Promise<void> {
-    await this.closeLocal()
+  private async openLocal(file: string, root: string | null): Promise<void> {
     const absolute = resolve(file)
     mkdirSync(dirname(absolute), { recursive: true })
     const worker = new WorkerDatabase(absolute, 'local')
     try {
-      await worker.ready
+      await worker.call('localRootSet', { root })
     } catch (error) {
       await worker.close().catch(() => undefined)
       throw error
     }
+    // Keep readers on the current library until its replacement is ready.
+    const previous = this.local
     this.local = worker
     this.localFile = absolute
+    this.localRoot = root
     this.libraryId = randomUUID()
+    if (previous) await previous.close().catch(() => undefined)
   }
 
   private async closeLocal(): Promise<void> {
@@ -137,21 +140,19 @@ export class Database {
     if (worker) await worker.close().catch(() => undefined)
   }
 
-  private async applyLocalRoot(root: string | null | undefined): Promise<void> {
-    this.localRoot = root?.trim() || null
-    await this.local?.call('localRootSet', { root: this.localRoot })
-  }
-
   async syncLocalLibraryLocation(
     downloadRoot: string | null | undefined,
     userData: string
   ): Promise<void> {
     const target = localLibraryLocation(downloadRoot, userData).file
+    const root = downloadRoot?.trim() || null
     if (this.localFile === target) {
-      await this.applyLocalRoot(downloadRoot)
+      await this.local?.call('localRootSet', { root })
+      this.localRoot = root
       return
     }
-    if (this.local && this.localFile && !existsSync(target)) {
+    // Only the initial, pre-download catalog moves. Each chosen root owns its catalog.
+    if (this.local && this.localFile && !this.localRoot && !existsSync(target)) {
       const oldFile = this.localFile
       const previousRoot = this.localRoot
       mkdirSync(dirname(target), { recursive: true })
@@ -160,8 +161,7 @@ export class Database {
         for (const suffix of ['', '-wal', '-shm']) {
           if (existsSync(oldFile + suffix)) copyFileSync(oldFile + suffix, target + suffix)
         }
-        await this.openLocal(target)
-        await this.applyLocalRoot(downloadRoot)
+        await this.openLocal(target, root)
       } catch (error) {
         for (const suffix of ['', '-wal', '-shm']) {
           try {
@@ -171,8 +171,7 @@ export class Database {
           }
         }
         try {
-          await this.openLocal(oldFile)
-          await this.applyLocalRoot(previousRoot)
+          await this.openLocal(oldFile, previousRoot)
         } catch {
           /* keep the original failure */
         }
@@ -190,25 +189,9 @@ export class Database {
       } catch {
         /* directory not empty or already gone */
       }
-      await this.applyLocalRoot(downloadRoot)
       return
     }
-    const previousFile = this.localFile
-    const previousRoot = this.localRoot
-    try {
-      await this.openLocal(target)
-    } catch (error) {
-      if (previousFile) {
-        try {
-          await this.openLocal(previousFile)
-          await this.applyLocalRoot(previousRoot)
-        } catch {
-          /* 保留打开目标本地库失败时的原始错误 */
-        }
-      }
-      throw error
-    }
-    await this.applyLocalRoot(downloadRoot)
+    await this.openLocal(target, root)
   }
 
   async call<K extends keyof Inputs>(method: K, input: Inputs[K]): Promise<Replies[K]> {

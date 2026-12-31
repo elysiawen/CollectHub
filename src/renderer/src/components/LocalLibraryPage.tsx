@@ -43,7 +43,6 @@ import {
   PageHeader,
   type SortOption
 } from './LibraryUI'
-import type { QueueEntry } from './Player'
 import { readViewState, useRestoreScroll, writeViewState } from '../viewState'
 
 const PAGE_SIZE = 50
@@ -133,10 +132,9 @@ export interface LockedLocalAccount {
 export function LocalLibraryPage(props: {
   snapshot: Snapshot
   notify: Notify
-  onPlay: (entries: QueueEntry[], startIndex: number) => void
   lockedAccount?: LockedLocalAccount | null
 }) {
-  const { snapshot, notify, onPlay, lockedAccount = null } = props
+  const { snapshot, notify, lockedAccount = null } = props
   const coverMode = useLocalCoverMode()
   const viewKey = lockedAccount ? `local:${lockedAccount.id}` : 'local'
   const [folders, setFolders] = useState<DownloadFolder[]>([])
@@ -339,7 +337,7 @@ export function LocalLibraryPage(props: {
     setDetailLoading(true)
     try {
       const [loaded, list] = await Promise.all([
-        call('downloadItem', { platform: item.platform, workId: item.workId }),
+        call('downloadItem', { platform: item.platform, workId: item.workId, libraryId: data?.libraryId }),
         call('downloadFolders', { platform: item.platform, workId: item.workId })
       ])
       setDetail(loaded)
@@ -354,7 +352,7 @@ export function LocalLibraryPage(props: {
   const refreshDetail = async (platform: string, workId: string) => {
     try {
       const [loaded, list] = await Promise.all([
-        call('downloadItem', { platform, workId }),
+        call('downloadItem', { platform, workId, libraryId: detail?.libraryId }),
         call('downloadFolders', { platform, workId })
       ])
       setDetail(loaded)
@@ -364,75 +362,23 @@ export function LocalLibraryPage(props: {
     }
   }
 
-  const queryLocalItems = useCallback(async (): Promise<DownloadItemInfo[]> => {
-    const items: DownloadItemInfo[] = []
-    let nextOffset = 0
-    while (true) {
-      const page = await call('downloadQuery', {
-        scope: 'downloads',
-        ...(folderId ? { folderId: String(folderId) } : {}),
-        ...filtersToQuery(filters),
-        offset: nextOffset,
-        limit: 120
-      })
-      items.push(...page.items)
-      nextOffset += page.items.length
-      if (!page.items.length || nextOffset >= page.total) break
-    }
-    return items
-  }, [folderId, filters])
-
-  const playLocalItem = useCallback(async (item: DownloadItemInfo) => {
+  const libraryId = data?.libraryId
+  const playLocalItem = useCallback(async (item: DownloadItemInfo, sourceLibrary = libraryId) => {
     try {
-      const loaded = await call('downloadItem', { platform: item.platform, workId: item.workId })
-      const playable = loaded.files.some(
-        (file) =>
-          file.status === 'completed' &&
-          file.url &&
-          ['video', 'image', 'live', 'cover'].includes(file.kind)
-      )
-      if (!playable) {
-        const hasArchive = loaded.files.some(
-          (file) => file.status === 'completed' && file.kind === 'archive'
-        )
-        notify(
-          hasArchive
-            ? '动图压缩包已下载，但暂不支持直接播放，请在本地库右键打开文件夹查看。'
-            : '该作品还没有可播放的本地文件。',
-          'info'
-        )
-        return
-      }
-      let queue: DownloadItemInfo[] = []
-      try {
-        queue = (await queryLocalItems()).filter((entry) => entry.completedFiles > 0)
-      } catch {
-        queue = []
-      }
-      const isCurrent = (entry: DownloadItemInfo) =>
-        entry.platform === item.platform && entry.workId === item.workId
-      let startIndex = queue.findIndex(isCurrent)
-      if (startIndex < 0) {
-        queue = [item, ...queue]
-        startIndex = 0
-      }
-      onPlay(
-        queue.map((entry) => ({
-          platform: entry.platform,
-          workId: entry.workId,
-          title: entry.title,
-          author: entry.author,
-          coverUrl: entry.coverUrl,
-          accountId: null,
-          local: true,
-          ...(isCurrent(entry) ? { detail: loaded } : {})
-        })),
-        startIndex
-      )
+      const message = await call('openLocalPlayer', {
+        item: refOf(item),
+        libraryId: sourceLibrary,
+        filter: {
+          scope: 'downloads',
+          ...(folderId ? { folderId: String(folderId) } : {}),
+          ...filtersToQuery(filters)
+        }
+      })
+      if (message) notify(message, 'info')
     } catch (error) {
       notify(errorMessage(error), 'error')
     }
-  }, [notify, onPlay, queryLocalItems])
+  }, [notify, libraryId, folderId, filters])
 
   const redownload = async (items: DownloadItemInfo[]) => {
     if (lockedAccount?.archived) {
@@ -799,7 +745,7 @@ export function LocalLibraryPage(props: {
                 </button>
                 <button
                   className="btn btn-primary"
-                  onClick={() => void playLocalItem(detail.item)}
+                  onClick={() => void playLocalItem(detail.item, detail.libraryId)}
                 >
                   <Play size={14} /> 播放 / 预览
                 </button>

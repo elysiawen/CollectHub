@@ -12,6 +12,8 @@ import type {
   FavoriteFolder,
   FavoritesTask,
   Filter,
+  ItemRef,
+  PlayerQueue,
   InteractionAction,
   InteractionTask,
   InteractionTaskItem,
@@ -92,6 +94,7 @@ export const LOCAL_STORAGE_METHODS: ReadonlySet<string> = new Set([
   'downloadFileFailed',
   'downloadUpdateItemStatus',
   'downloadQuery',
+  'localPlayerQueue',
   'downloadItem',
   'downloadItemDetail',
   'downloadDeleteItem',
@@ -334,6 +337,7 @@ export interface Inputs {
     now: number
   }
   downloadQuery: Query
+  localPlayerQueue: { filter: Filter; item: ItemRef }
   downloadItem: { platform: string; workId: string }
   downloadItemDetail: { platform: string; workId: string }
   downloadDeleteItem: { platform: string; workId: string }
@@ -437,6 +441,7 @@ export interface Replies {
   downloadFileFailed: null
   downloadUpdateItemStatus: null
   downloadQuery: DownloadPage
+  localPlayerQueue: PlayerQueue | null
   downloadItem: DownloadItemInfo | null
   downloadItemDetail: DownloadItemDetail | null
   downloadDeleteItem: { dirPath: string | null; filePaths: string[] }

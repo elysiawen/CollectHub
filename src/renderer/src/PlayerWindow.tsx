@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
-import type { PlayerQueueEntry } from '../../shared/contracts'
+import type { PlayerQueue } from '../../shared/contracts'
 import type { PlaybackPreferences } from '../../shared/preferences'
 import { call, errorMessage } from './api'
 import { readPlaybackPreferences } from './uiPrefs'
@@ -18,6 +18,7 @@ export function PlayerWindow() {
   const [session, setSession] = useState<{
     entries: QueueEntry[]
     startIndex: number
+    localQueue?: Promise<PlayerQueue | null>
     playback: PlaybackPreferences
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -40,19 +41,17 @@ export function PlayerWindow() {
     call('playerSession', { sessionId })
       .then((loaded) => {
         if (!alive) return
-        const entries: QueueEntry[] = loaded.entries.map((entry: PlayerQueueEntry) => ({
-          platform: entry.platform,
-          workId: entry.workId,
-          title: entry.title,
-          author: entry.author,
-          coverUrl: entry.coverUrl,
-          accountId: entry.accountId,
-          ...(entry.interaction ? { interaction: entry.interaction } : {}),
-          ...(entry.local || !entry.accountId ? { local: true } : {})
+        const entries: QueueEntry[] = loaded.entries.map((entry, index) => ({
+          ...entry,
+          local: entry.local || !entry.accountId,
+          detail: index === loaded.startIndex ? loaded.initialDetail : undefined
         }))
         setSession({
           entries,
           startIndex: loaded.startIndex,
+          localQueue: loaded.initialDetail
+            ? call('localPlayerQueue', { sessionId }).catch(() => null)
+            : undefined,
           playback: readPlaybackPreferences()
         })
       })
@@ -92,6 +91,7 @@ export function PlayerWindow() {
           <Player
             entries={session.entries}
             startIndex={session.startIndex}
+            localQueue={session.localQueue}
             playback={session.playback}
             onClose={() => window.collecthub.closeWindow()}
             notify={notify}

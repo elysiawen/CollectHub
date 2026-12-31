@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 export const SCHEMA_VERSION = 1
-export const LOCAL_SCHEMA_VERSION = 3
+export const LOCAL_SCHEMA_VERSION = 4
 
 export interface StorageMigration {
   version: number
@@ -46,6 +46,17 @@ const migrations: Record<'online' | 'local', StorageMigration[]> = {
             updatedAt INTEGER NOT NULL
           );
           CREATE INDEX IF NOT EXISTS local_items_source_account ON local_items(sourceAccountId);
+        `)
+      }
+    },
+    {
+      version: 4,
+      up(db) {
+        db.exec(`
+          CREATE INDEX IF NOT EXISTS local_items_downloaded
+            ON local_items(COALESCE(completedAt, updatedAt) DESC, workId DESC, platform DESC);
+          DROP INDEX IF EXISTS local_items_published;
+          CREATE INDEX local_items_published ON local_items(publishedAt DESC, workId DESC, platform DESC);
         `)
       }
     }

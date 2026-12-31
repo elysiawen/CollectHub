@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bookmark,
@@ -30,6 +30,7 @@ import type {
   DownloadItemDetail,
   MediaDetail,
   PlaybackPosition,
+  PlayerQueue,
   WorkComment,
   WorkStats
 } from '../../../shared/contracts'
@@ -85,7 +86,7 @@ interface PlayerTrack {
   mediaType: 'video' | 'gallery'
   isLive: boolean
   videos: string[]
-  images: { url: string; liveUrl: string | null }[]
+  images: { url: string | null; liveUrl: string | null }[]
   music: string | null
   tags: string[]
   stats: WorkStats | null
@@ -120,12 +121,15 @@ function fromLocalDetail(detail: DownloadItemDetail): PlayerTrack {
   const item = detail.item
   const completed = detail.files.filter((file) => file.status === 'completed' && file.url)
   const videos = completed.filter((file) => file.kind === 'video').map((file) => file.url!)
-  const imageFiles = completed.filter((file) => file.kind === 'image')
-  const liveFiles = completed.filter((file) => file.kind === 'live')
-  const images = imageFiles.map((file) => ({
-    url: file.url!,
-    liveUrl: liveFiles.find((live) => live.indexNo === file.indexNo)?.url ?? null
-  }))
+  const slides = new Map<number, PlayerTrack['images'][number]>()
+  for (const file of completed) {
+    if (file.kind !== 'image' && file.kind !== 'live') continue
+    const slide = slides.get(file.indexNo) ?? { url: null, liveUrl: null }
+    if (file.kind === 'image') slide.url = file.url
+    else slide.liveUrl = file.url
+    slides.set(file.indexNo, slide)
+  }
+  const images = [...slides.keys()].sort((a, b) => a - b).map((index) => slides.get(index)!)
   if (!videos.length && !images.length) {
     const cover = completed.find((file) => file.kind === 'cover')?.url
     if (cover) images.push({ url: cover, liveUrl: null })
@@ -141,7 +145,7 @@ function fromLocalDetail(detail: DownloadItemDetail): PlayerTrack {
     durationMs: item.durationMs ?? null,
     coverUrl: item.coverUrl,
     publishedAt: item.publishedAt,
-    mediaType: item.mediaType,
+    mediaType: videos.length ? 'video' : 'gallery',
     isLive: item.isLive,
     videos,
     images,
@@ -399,11 +403,17 @@ function CommentsPanel(props: { accountId: string; workId: string }) {
 export function Player(props: {
   entries: QueueEntry[]
   startIndex: number
+  localQueue?: Promise<PlayerQueue | null>
   playback: PlaybackPreferences
   onClose: () => void
   notify: Notify
 }) {
-  const { entries, playback, onClose, notify } = props
+  const { playback, onClose, notify, localQueue } = props
+  const [entries, setEntries] = useState(props.entries)
+  const [queuePending, setQueuePending] = useState(!!localQueue)
+  const pendingSteps = useRef<(-1 | 1)[]>([])
+  const pendingAdvance = useRef(false)
+  const libraryId = props.entries[props.startIndex]?.detail?.libraryId
   const [order, setOrder] = useState<number[]>(() => entries.map((_, index) => index))
   const [cursor, setCursor] = useState(() =>
     Math.max(0, Math.min(entries.length - 1, props.startIndex))
@@ -427,7 +437,10 @@ export function Player(props: {
   const [continuous, setContinuous] = useState(playback.continuous)
   const [slideIndex, setSlideIndex] = useState(0)
   const [shuffleOn, setShuffleOn] = useState(false)
-  const [localDetails, setLocalDetails] = useState<Record<string, DownloadItemDetail>>({})
+  const [localDetails, setLocalDetails] = useState<Record<string, DownloadItemDetail>>(() => {
+    const initial = props.entries[props.startIndex]
+    return initial?.detail ? { [`${initial.platform}:${initial.workId}`]: initial.detail } : {}
+  })
   const [loadedImage, setLoadedImage] = useState<string | null>(null)
   const [failedImage, setFailedImage] = useState<string | null>(null)
   const [imageReloadKey, setImageReloadKey] = useState(0)
@@ -528,7 +541,8 @@ export function Player(props: {
     ? `${currentEntry.accountId ?? ''}:${currentEntry.platform}:${currentEntry.workId}`
     : ''
   const currentImage = track?.images[slideIndex]
-  const imageKey = currentImage?.url ? `${currentImage.url}|${imageReloadKey}` : ''
+  const slideUrl = currentImage?.url ?? currentImage?.liveUrl
+  const imageKey = slideUrl ? `${slideUrl}|${imageReloadKey}` : ''
   const currentImageFailed = !!imageKey && failedImage === imageKey
   const currentImageReady =
     !!imageKey &&
@@ -660,6 +674,47 @@ export function Player(props: {
     saveNow()
   }
 
+  const restartEntry = () => {
+    if (videoRef.current) seekVideo(0)
+    else setSlide(0)
+    setPlaying(true)
+  }
+
+  const applyQueue = useEffectEvent((queue: PlayerQueue | null) => {
+    setQueuePending(false)
+    const initial = props.entries[props.startIndex]
+    const current = queue?.entries[queue.startIndex]
+    const matches = current && initial && current.platform === initial.platform && current.workId === initial.workId
+    const list = queue && matches ? queue : { entries: props.entries, startIndex: props.startIndex }
+    setEntries(list.entries)
+    setOrder(list.entries.map((_, index) => index))
+    const start = list.startIndex
+    const last = list.entries.length - 1
+    if (pendingAdvance.current && !pendingSteps.current.length && playing && continuous) {
+      pendingSteps.current.push(1)
+    }
+    pendingAdvance.current = false
+    let position = start
+    for (const step of pendingSteps.current) {
+      position = Math.max(0, Math.min(position + step, last))
+    }
+    setCursor(position)
+    if (position === start) {
+      if (position === 0 && pendingSteps.current.at(-1) === -1) restartEntry()
+      if (position === last && pendingSteps.current.at(-1) === 1) setPlaying(false)
+    }
+    pendingSteps.current = []
+  })
+
+  useEffect(() => {
+    if (!localQueue) return
+    let cancelled = false
+    void localQueue.then((queue) => {
+      if (!cancelled) applyQueue(queue)
+    })
+    return () => { cancelled = true }
+  }, [localQueue])
+
   const goToPosition = (position: number) => {
     if (position < 0 || position >= order.length) return
     saveNow()
@@ -667,24 +722,30 @@ export function Player(props: {
   }
 
   const nextEntry = () => {
+    if (queuePending) {
+      pendingSteps.current.push(1)
+      return
+    }
     if (cursor + 1 < order.length) goToPosition(cursor + 1)
     else setPlaying(false)
   }
 
   const prevEntry = () => {
+    if (queuePending) {
+      pendingSteps.current.push(-1)
+      return
+    }
     if (cursor > 0) {
       goToPosition(cursor - 1)
       return
     }
-    const video = videoRef.current
-    if (video) seekVideo(0)
-    else setSlide(0)
-    setPlaying(true)
+    restartEntry()
   }
 
   const handleEnded = () => {
-    if (continuous && cursor + 1 < order.length) goToPosition(cursor + 1)
-    else setPlaying(false)
+    if (!continuous) setPlaying(false)
+    else if (queuePending) pendingAdvance.current = true
+    else nextEntry()
   }
 
   const toggleFullscreen = () => {
@@ -842,7 +903,7 @@ export function Player(props: {
       setCurrentTime(resumeSeconds)
       setTrack(next)
     }
-    if (entry.detail) {
+    if (entry.detail && reloadKey === 0) {
       apply(fromLocalDetail(entry.detail))
       setLoading(false)
       return
@@ -855,7 +916,7 @@ export function Player(props: {
       return
     }
     if (!entry.accountId) {
-      call('downloadItem', { platform: entry.platform, workId: entry.workId })
+      call('downloadItem', { platform: entry.platform, workId: entry.workId, libraryId })
         .then((detail) => {
           if (cancelled) return
           setLocalDetails((previous) => ({
@@ -914,19 +975,19 @@ export function Player(props: {
     const elements = [video, live, audio].filter((item): item is HTMLMediaElement => !!item)
     if (playing) elements.forEach((element) => void element.play().catch(() => undefined))
     else elements.forEach((element) => element.pause())
-  }, [track, slideIndex, playing, speed, volume, muted])
+  }, [track, slideIndex, playing, speed, volume, muted, imageReloadKey, videoSourceIndex])
 
   // Preload the next gallery image while the current one is being viewed.
   useEffect(() => {
     if (!track || track.mediaType !== 'gallery') return
-    const nextImage = track.images[slideIndex + 1]
-    if (!nextImage?.url || preloadedRef.current.has(nextImage.url)) return
+    const url = track.images[slideIndex + 1]?.url
+    if (!url || preloadedRef.current.has(url)) return
     let cancelled = false
     const img = new Image()
     img.onload = () => {
-      if (!cancelled) preloadedRef.current.add(nextImage.url)
+      if (!cancelled) preloadedRef.current.add(url)
     }
-    img.src = nextImage.url
+    img.src = url
     return () => {
       cancelled = true
       img.onload = null
@@ -981,7 +1042,7 @@ export function Player(props: {
     } else if (nextEntry.detail) {
       preloadMedia(fromLocalDetail(nextEntry.detail))
     } else if (!nextEntry.accountId) {
-      call('downloadItem', { platform: nextEntry.platform, workId: nextEntry.workId })
+      call('downloadItem', { platform: nextEntry.platform, workId: nextEntry.workId, libraryId })
         .then((detail) => {
           if (cancelled) return
           setLocalDetails((previous) => ({ ...previous, [cacheKey]: detail }))
@@ -1010,31 +1071,21 @@ export function Player(props: {
         preloadVideo.load()
       }
     }
-  }, [continuous, cursor, order, entries])
+  }, [continuous, cursor, order, entries, libraryId])
 
-  // Gallery auto-advance.
+  // Read the latest queue without restarting the current slide's timer when it arrives.
+  const advanceSlide = useEffectEvent(() => {
+    if (track && slideIndex + 1 < track.images.length) setSlide(slideIndex + 1)
+    else handleEnded()
+  })
+
   useEffect(() => {
     if (!track || track.mediaType !== 'gallery' || !playing || loading || loadError) return
     if (!track.images.length) return
     if (!currentImageReady) return
-    const timer = setTimeout(() => {
-      if (slideIndex + 1 < track.images.length) setSlide(slideIndex + 1)
-      else if (continuous && cursor + 1 < order.length) goToPosition(cursor + 1)
-      else setPlaying(false)
-    }, slideDurationMs)
+    const timer = setTimeout(advanceSlide, slideDurationMs)
     return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    track,
-    slideIndex,
-    playing,
-    continuous,
-    cursor,
-    order.length,
-    loading,
-    loadError,
-    currentImageReady
-  ])
+  }, [track, slideIndex, playing, loading, loadError, currentImageReady])
 
   // Periodic progress persistence.
   useEffect(() => {
@@ -1135,8 +1186,8 @@ export function Player(props: {
   }
 
   const localDetail = currentEntry
-    ? (currentEntry.detail ??
-      localDetails[`${currentEntry.platform}:${currentEntry.workId}`] ??
+    ? (localDetails[`${currentEntry.platform}:${currentEntry.workId}`] ??
+      currentEntry.detail ??
       null)
     : null
 
@@ -1163,7 +1214,7 @@ export function Player(props: {
         }}
         onDoubleClick={() => toggleFullscreen()}
       >
-        {track?.mediaType === 'gallery' && currentImageReady && currentImage && !clean && (
+        {track?.mediaType === 'gallery' && currentImageReady && currentImage?.url && !clean && (
           <img className="player-ambient" src={currentImage.url} alt="" draggable={false} />
         )}
         {loading ? (
@@ -1218,18 +1269,20 @@ export function Player(props: {
         {track && !loading && !loadError && track.mediaType === 'gallery' ? (
           track.images.length ? (
             <div className="gallery-stage">
-              <img
-                key={`${currentImage?.url}|${imageReloadKey}`}
-                className={`gallery-image ${currentImageReady ? '' : 'is-hidden'}`}
-                src={currentImage?.url}
-                alt=""
-                draggable={false}
-                onLoad={() => {
-                  if (currentImage?.url) preloadedRef.current.add(currentImage.url)
-                  setLoadedImage(imageKey)
-                }}
-                onError={() => setFailedImage(imageKey)}
-              />
+              {currentImage?.url && (
+                <img
+                  key={imageKey}
+                  className={`gallery-image ${currentImageReady ? '' : 'is-hidden'}`}
+                  src={currentImage.url}
+                  alt=""
+                  draggable={false}
+                  onLoad={() => {
+                    if (currentImage.url) preloadedRef.current.add(currentImage.url)
+                    setLoadedImage(imageKey)
+                  }}
+                  onError={() => setFailedImage(imageKey)}
+                />
+              )}
               {currentImageLoading ? (
                 <div className="player-msg gallery-image-msg">
                   <Loader2 size={24} className="spin" />
@@ -1239,7 +1292,7 @@ export function Player(props: {
               {currentImageFailed ? (
                 <div className="player-msg gallery-image-msg">
                   <AlertCircle size={24} />
-                  <span>图片加载失败，可能图片较大或链接已失效。</span>
+                  <span>{currentImage?.url ? '图片加载失败，可能图片较大或链接已失效。' : '实况视频加载失败。'}</span>
                   <button
                     className="player-pill"
                     onClick={(event) => {
@@ -1247,6 +1300,7 @@ export function Player(props: {
                       if (currentImage?.url) preloadedRef.current.delete(currentImage.url)
                       setFailedImage(null)
                       setImageReloadKey((value) => value + 1)
+                      if (!currentEntry.accountId) setReloadKey((value) => value + 1)
                     }}
                   >
                     重试
@@ -1255,15 +1309,19 @@ export function Player(props: {
               ) : null}
               {currentImage?.liveUrl ? (
                 <video
-                  key={currentImage.liveUrl}
+                  key={currentImage.url ? currentImage.liveUrl : imageKey}
                   ref={liveRef}
                   className="live-video"
                   src={currentImage.liveUrl}
                   playsInline
                   loop
                   muted
+                  onLoadedData={() => {
+                    if (!currentImage.url) setLoadedImage(imageKey)
+                  }}
                   onError={() => {
-                    if (liveRef.current) liveRef.current.style.display = 'none'
+                    if (!currentImage.url) setFailedImage(imageKey)
+                    else if (liveRef.current) liveRef.current.style.display = 'none'
                   }}
                 />
               ) : null}
@@ -1493,11 +1551,12 @@ export function Player(props: {
       {sidePanel === 'playlist' ? (
         <aside className={`player-side${closingPanel === 'playlist' ? ' closing' : ''}`}>
           <div className="player-side-head">
-            <span>播放列表 <small>{cursor + 1} / {order.length}</small></span>
+            <span>播放列表 <small>{queuePending ? '加载中…' : `${cursor + 1} / ${order.length}`}</small></span>
             <div className="row-gap">
               <button
                 className={`player-pill ${shuffleOn ? 'on' : ''}`}
                 title="随机播放"
+                disabled={queuePending}
                 onClick={toggleShuffle}
               >
                 <Shuffle size={13} /> 随机

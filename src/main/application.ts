@@ -11,7 +11,9 @@ import {
   type AuthorTarget,
   type Command,
   type Diagnostics,
-  type PlayerQueueEntry,
+  type ItemRef,
+  type Outputs,
+  type PlayerQueue,
   type Snapshot,
   type Theme
 } from '../shared/contracts'
@@ -53,6 +55,11 @@ interface AuthorProfileInput {
   accountId: string | null
 }
 
+interface PlayerSession {
+  initial: Outputs['playerSession']
+  queue?: Promise<PlayerQueue | null>
+}
+
 function parseTheme(value: string | null): Theme {
   const parsed = themeSchema.safeParse(value)
   return parsed.success ? parsed.data : 'light'
@@ -73,10 +80,7 @@ export class Application {
   private changePending = false
   private readonly authorProfiles = new Map<string, { at: number; profile: AuthorProfile }>()
   private readonly authorProfilePending = new Map<string, Promise<AuthorProfile>>()
-  private readonly playerSessions = new Map<
-    string,
-    { entries: PlayerQueueEntry[]; startIndex: number }
-  >()
+  private readonly playerSessions = new Map<string, PlayerSession>()
 
   constructor(
     private readonly deps: {
@@ -201,6 +205,49 @@ export class Application {
 
   releasePlayerSession(sessionId: string): void {
     this.playerSessions.delete(sessionId)
+  }
+
+  private openPlayer(initial: Outputs['playerSession']) {
+    const sessionId = randomUUID()
+    const session: PlayerSession = { initial }
+    this.playerSessions.set(sessionId, session)
+    try {
+      this.deps.openPlayerWindow(sessionId)
+    } catch (error) {
+      this.playerSessions.delete(sessionId)
+      throw error
+    }
+    return session
+  }
+
+  private checkLibrary(libraryId?: string): void {
+    if (libraryId && libraryId !== this.deps.db.localLibraryId)
+      throw new AppError('LIBRARY_CHANGED', '本地库已切换，请重新选择作品。')
+  }
+
+  private async downloadItem(item: ItemRef, libraryId = this.deps.db.localLibraryId) {
+    const db = this.deps.db
+    this.checkLibrary(libraryId)
+    const detail = await db.call('downloadItemDetail', item)
+    if (!detail) throw new AppError('DOWNLOAD_ITEM_MISSING', '下载记录不存在。')
+    const accountId = detail.item.sourceAccountId
+    if (!detail.accountName && accountId) {
+      const account = await db.call('account', { accountId }).catch(() => null)
+      if (account) {
+        detail.accountName = account.name
+      } else {
+        const localAccount = await db.call('localAccount', { accountId }).catch(() => null)
+        if (localAccount) detail.accountName = localAccount.nickname || localAccount.name
+      }
+    }
+    detail.progress = await db.call('playbackPosition', item).catch(() => null)
+    this.checkLibrary(libraryId)
+    detail.libraryId = libraryId
+    if (detail.item.coverUrl) detail.item.coverUrl += `?library=${libraryId}`
+    for (const file of detail.files) {
+      if (file.url) file.url += `?library=${libraryId}`
+    }
+    return detail
   }
 
   closeToTray(): boolean {
@@ -709,23 +756,53 @@ export class Application {
         return null
       }
       case 'openPlayer': {
-        const entries = input.entries as PlayerQueueEntry[]
-        const sessionId = randomUUID()
+        const entries = input.entries
         const startIndex = Math.max(0, Math.min(input.startIndex ?? 0, entries.length - 1))
-        this.playerSessions.set(sessionId, { entries, startIndex })
-        try {
-          this.deps.openPlayerWindow(sessionId)
-        } catch (error) {
-          this.playerSessions.delete(sessionId)
-          throw error
-        }
+        this.openPlayer({ entries, startIndex })
         return null
+      }
+      case 'openLocalPlayer': {
+        const libraryId = input.libraryId ?? db.localLibraryId
+        const detail = await this.downloadItem(input.item, libraryId)
+        const playable = detail.files.some((file) =>
+          file.status === 'completed' && file.url && ['video', 'image', 'live', 'cover'].includes(file.kind)
+        )
+        if (!playable) {
+          return detail.files.some((file) => file.status === 'completed' && file.kind === 'archive')
+            ? '动图压缩包已下载，但暂不支持直接播放，请右键打开文件夹查看。'
+            : '该作品还没有可播放的本地文件。'
+        }
+        const { platform, workId, title, author, coverUrl } = detail.item
+        const session = this.openPlayer({
+          entries: [{ platform, workId, title, author: input.authorName || author, coverUrl, accountId: null, local: true }],
+          startIndex: 0,
+          initialDetail: detail
+        })
+        // Build the queue while Electron creates the window. Playback can start independently.
+        session.queue = db.call('localPlayerQueue', { filter: input.filter, item: input.item })
+          .then((queue) => {
+            if (!queue || libraryId !== db.localLibraryId) return null
+            for (const entry of queue.entries) {
+              if (input.authorName) entry.author = input.authorName
+              if (entry.coverUrl) entry.coverUrl += `?library=${libraryId}`
+            }
+            return queue
+          })
+          .catch(() => null)
+        return null
+      }
+      case 'localPlayerQueue': {
+        const session = this.playerSessions.get(input.sessionId)
+        const queue = await session?.queue
+        this.checkLibrary(session?.initial.initialDetail?.libraryId)
+        return queue ?? null
       }
       case 'playerSession': {
         const session = this.playerSessions.get(input.sessionId)
         if (!session)
           throw new AppError('PLAYER_SESSION_MISSING', '播放会话已失效，请重新打开作品。')
-        return session
+        this.checkLibrary(session.initial.initialDetail?.libraryId)
+        return session.initial
       }
       case 'diagnostics': {
         const diagnostics: Diagnostics = {
@@ -804,32 +881,8 @@ export class Application {
         const page = await db.call('downloadQuery', input)
         return { ...page, libraryId }
       }
-      case 'downloadItem': {
-        const detail = await db.call('downloadItemDetail', {
-          platform: input.platform,
-          workId: input.workId
-        })
-        if (!detail) throw new AppError('DOWNLOAD_ITEM_MISSING', '下载记录不存在。')
-        if (!detail.accountName && detail.item.sourceAccountId) {
-          const account = await db
-            .call('account', { accountId: detail.item.sourceAccountId })
-            .catch(() => null)
-          if (account) {
-            detail.accountName = account.name
-          } else {
-            const localAccount = await db
-              .call('localAccount', { accountId: detail.item.sourceAccountId })
-              .catch(() => null)
-            if (localAccount)
-              detail.accountName = localAccount.nickname || localAccount.name
-          }
-        }
-        detail.progress =
-          (await db
-            .call('playbackPosition', { platform: input.platform, workId: input.workId })
-            .catch(() => null)) ?? null
-        return detail
-      }
+      case 'downloadItem':
+        return this.downloadItem(input, input.libraryId)
       case 'downloadDelete':
         return this.deleteDownload(input.platform, input.workId)
       case 'downloadOpenFolder': {

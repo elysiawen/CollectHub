@@ -7,9 +7,12 @@ import type {
   DownloadPage,
   DownloadTask,
   DownloadTaskItem,
+  Filter,
+  ItemRef,
+  PlayerQueue,
   Query
 } from '../../shared/contracts'
-import { MAX_LIBRARY_YEAR, MIN_LIBRARY_YEAR } from '../../shared/contracts'
+import { MAX_LIBRARY_YEAR, MAX_PLAYER_QUEUE, MIN_LIBRARY_YEAR } from '../../shared/contracts'
 import { isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path'
 import { workRelativeDir } from '../../shared/libraryPaths'
 import type { DownloadFileSpec, DownloadItemMetaInput, WorkSeed } from './protocol'
@@ -726,7 +729,7 @@ export class DownloadStore {
     return years
   }
 
-  query(input: Query): DownloadPage {
+  private libraryFilter(input: Filter, includeYears: boolean) {
     const clauses: string[] = []
     const params: (string | number)[] = []
     if (input.folderId) {
@@ -757,7 +760,7 @@ export class DownloadStore {
     }
     if (input.mediaType === 'video') clauses.push("d.mediaType='video'")
     if (input.mediaType === 'gallery') clauses.push("d.mediaType='gallery'")
-    const years = this.publicationYears(clauses, params)
+    const years = includeYears ? this.publicationYears(clauses, params) : []
     if (input.year === 'unknown') clauses.push(`NOT (${validYear})`)
     else if (typeof input.year === 'number') {
       clauses.push(`${publicationYear}=?`)
@@ -767,18 +770,24 @@ export class DownloadStore {
       clauses.push(`${publicationMonth}=?`)
       params.push(input.month)
     }
+    const time = input.sort === 'downloaded' ? 'COALESCE(d.completedAt, d.updatedAt)' : 'd.publishedAt'
+    const ascending = input.sortDir === 'asc'
+    const orderBy = (asc: boolean) => {
+      const dir = asc ? 'ASC' : 'DESC'
+      return `${time} ${dir}, d.workId ${dir}, d.platform ${dir}`
+    }
+    return { clauses, params, years, time, ascending, orderBy }
+  }
+
+  query(input: Query): DownloadPage {
+    const { clauses, params, years, ascending, orderBy } = this.libraryFilter(input, true)
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
-    const dir = input.sortDir === 'asc' ? 'ASC' : 'DESC'
-    const order =
-      input.sort === 'downloaded'
-        ? `COALESCE(d.completedAt, d.updatedAt) ${dir}, d.workId ${dir}`
-        : `d.publishedAt ${dir}, d.workId ${dir}`
     const total = Number(
       (this.db.prepare(`SELECT count(*) AS n FROM local_items d ${where}`).get(...params) as Row).n
     )
     const rows = this.db
       .prepare(
-        `SELECT d.*, ${localCoverFileSql} AS localCoverFileId FROM local_items d ${where} ORDER BY ${order} LIMIT ? OFFSET ?`
+        `SELECT d.*, ${localCoverFileSql} AS localCoverFileId FROM local_items d ${where} ORDER BY ${orderBy(ascending)} LIMIT ? OFFSET ?`
       )
       .all(...params, input.limit, input.offset) as Row[]
     return {
@@ -786,6 +795,47 @@ export class DownloadStore {
       total,
       years
     }
+  }
+
+  playerQueue(input: Filter, item: ItemRef): PlayerQueue | null {
+    const { clauses, params, time, ascending, orderBy } = this.libraryFilter(input, false)
+    // A finished soundtrack or archive alone cannot advance the player.
+    clauses.push(`EXISTS (
+      SELECT 1 FROM local_files f WHERE f.platform=d.platform AND f.workId=d.workId
+        AND f.status='completed' AND f.kind IN ('video','image','live','cover')
+    )`)
+    const where = clauses.join(' AND ')
+    const anchor = this.db.prepare(
+      `SELECT ${time} AS sortTime FROM local_items d WHERE d.platform=? AND d.workId=? AND ${where}`
+    ).get(item.platform, item.workId, ...params)
+    if (!anchor) return null
+
+    // Seek from the clicked work in both directions. Fill unused slots at either edge.
+    const key = `(${time}, d.workId, d.platform)`
+    const before = `${key} ${ascending ? '<' : '>'} (?, ?, ?)`
+    const after = `${key} ${ascending ? '>=' : '<='} (?, ?, ?)`
+    const bindings = [...params, Number(anchor.sortTime), item.workId, item.platform]
+    const preceding = this.db.prepare(`
+      SELECT count(*) AS n FROM (
+        SELECT 1 FROM local_items d WHERE ${where} AND ${before}
+        ORDER BY ${orderBy(!ascending)} LIMIT ?
+      )`).get(...bindings, Math.floor(MAX_PLAYER_QUEUE / 2))
+    const read = (condition: string, asc: boolean, limit: number) => this.db.prepare(`
+      SELECT d.platform, d.workId, d.title, d.author, ${localCoverFileSql} AS coverId
+      FROM local_items d WHERE ${where} AND ${condition}
+      ORDER BY ${orderBy(asc)} LIMIT ?`).all(...bindings, limit)
+    const following = read(after, ascending, MAX_PLAYER_QUEUE - Number(preceding?.n))
+    const previous = read(before, !ascending, MAX_PLAYER_QUEUE - following.length)
+    const entries = previous.reverse().concat(following).map((row) => ({
+      platform: String(row.platform),
+      workId: String(row.workId),
+      title: String(row.title),
+      author: String(row.author),
+      coverUrl: row.coverId == null ? null : `collecthub://local/${row.coverId}`,
+      accountId: null,
+      local: true
+    }))
+    return { entries, startIndex: previous.length }
   }
 
   deleteItem(platform: string, workId: string): { dirPath: string | null; filePaths: string[] } {

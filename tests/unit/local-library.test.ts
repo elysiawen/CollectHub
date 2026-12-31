@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Store } from '../../src/main/storage/database'
 import { localLibraryLocation } from '../../src/main/storage/client'
+import { filterSchema, MAX_PLAYER_QUEUE } from '../../src/shared/contracts'
 
 const dirs: string[] = []
 const stores: { close(): void }[] = []
@@ -319,6 +320,94 @@ describe('local library split storage', () => {
     } finally {
       external.close()
     }
+  })
+
+  it('keeps the clicked work centered and fills both ends of a bounded local playlist', () => {
+    const file = join(tempDir(), 'local-library.db')
+    const store = openLocal(file)
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<3000)
+        INSERT INTO local_items(platform,workId,status,completedFiles,publishedAt,createdAt,updatedAt,completedAt)
+        SELECT 'pixiv',CAST(n AS TEXT),'completed',1,n,1,3001-n,n FROM ids;
+        INSERT INTO local_files(platform,workId,kind,fileName,filePath,status,createdAt)
+          SELECT platform,workId,'video','v.mp4','v.mp4','completed',1 FROM local_items;
+      `)
+    } finally {
+      raw.close()
+    }
+    for (const sort of ['downloaded', 'published']) {
+      for (const sortDir of ['asc', 'desc']) {
+        const filter = filterSchema.parse({ scope: 'downloads', sort, sortDir })
+        const ids = Array.from({ length: 3000 }, (_, i) => String(sortDir === 'asc' ? i + 1 : 3000 - i))
+        for (const index of [0, 1500, 2999]) {
+          const item = { platform: 'pixiv', workId: ids[index]! }
+          const queue = store.call('localPlayerQueue', { filter, item })!
+          const from = Math.max(0, Math.min(index - MAX_PLAYER_QUEUE / 2, ids.length - MAX_PLAYER_QUEUE))
+          expect(queue.entries.map((entry) => entry.workId)).toEqual(ids.slice(from, from + MAX_PLAYER_QUEUE))
+          expect(queue.entries[queue.startIndex]).toMatchObject(item)
+        }
+      }
+    }
+  })
+
+  it('matches local filters and ordering across platforms, skipping unfinished works', () => {
+    const file = join(tempDir(), 'local-library.db')
+    const store = openLocal(file)
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        INSERT INTO local_items(platform,workId,title,status,completedFiles,createdAt,updatedAt,completedAt) VALUES
+          ('pixiv','1','art','completed',1,1,1,5), ('xhs','1','art','partial',1,1,5,NULL),
+          ('pixiv','2','art','queued',0,1,3,NULL), ('pixiv','3','art','completed',1,1,1,9),
+          ('pixiv','4','other','completed',1,1,1,4), ('pixiv','5','art','completed',1,1,1,2);
+        INSERT INTO local_folders(id,title) VALUES (1,'test');
+        INSERT INTO local_members SELECT 1,platform,workId FROM local_items WHERE workId!='3';
+        INSERT INTO local_files(platform,workId,kind,fileName,filePath,status,createdAt)
+          VALUES ('pixiv','1','image','a.jpg','a.jpg','completed',1),
+                 ('xhs','1','live','a.mp4','a.mp4','completed',1),
+                 ('pixiv','2','image','a.jpg','a.jpg','pending',1),
+                 ('pixiv','3','image','a.jpg','a.jpg','completed',1),
+                 ('pixiv','4','image','a.jpg','a.jpg','completed',1),
+                 ('pixiv','5','cover','a.jpg','a.jpg','completed',1);
+      `)
+    } finally {
+      raw.close()
+    }
+    const filter = filterSchema.parse({ scope: 'downloads', search: 'art', folderId: '1', sort: 'downloaded' })
+    const item = { platform: 'pixiv', workId: '1' }
+    const queue = store.call('localPlayerQueue', { filter, item })!
+    expect(queue.entries.map((entry) => `${entry.platform}:${entry.workId}`)).toEqual(['xhs:1', 'pixiv:1', 'pixiv:5'])
+    expect(queue.startIndex).toBe(1)
+    expect(queue.entries[1]?.coverUrl).toBe('collecthub://local/1')
+    expect(store.call('localPlayerQueue', { filter, item: { ...item, workId: '3' } })).toBeNull()
+  })
+
+  it('excludes audio-only, archive-only and reset files even with stale completed counts', () => {
+    const file = join(tempDir(), 'local-library.db')
+    const store = openLocal(file)
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        INSERT INTO local_items(platform,workId,status,completedFiles,createdAt,updatedAt) VALUES
+          ('pixiv','1','completed',1,1,1), ('pixiv','2','completed',1,1,1),
+          ('pixiv','3','partial',1,1,1), ('pixiv','4','completed',1,1,1);
+        INSERT INTO local_files(platform,workId,kind,fileName,filePath,status,createdAt) VALUES
+          ('pixiv','1','image','a.jpg','a.jpg','completed',1),
+          ('pixiv','2','archive','b.zip','b.zip','completed',1),
+          ('pixiv','3','music','c.mp3','c.mp3','completed',1),
+          ('pixiv','4','video','d.mp4','d.mp4','completed',1);
+      `)
+    } finally {
+      raw.close()
+    }
+    store.call('downloadFileReset', { fileId: 4 })
+    const filter = filterSchema.parse({ scope: 'downloads' })
+    const item = { platform: 'pixiv', workId: '1' }
+    const queue = store.call('localPlayerQueue', { filter, item })!
+    expect(queue.entries.map((entry) => entry.workId)).toEqual(['1'])
+    expect(store.call('localPlayerQueue', { filter, item: { ...item, workId: '2' } })).toBeNull()
   })
 
   it('migrates local databases to add account snapshots', () => {

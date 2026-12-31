@@ -7,6 +7,7 @@ export type { Theme, AppPreferences, DownloadContentPreferences, PlaybackPrefere
 export const MIN_LIBRARY_YEAR = 2000
 export const MAX_LIBRARY_YEAR = 2200
 export const MAX_BATCH_DOWNLOAD = 100_000
+export const MAX_PLAYER_QUEUE = 2000
 
 export const idSchema = z.string().uuid()
 export const workIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -163,10 +164,17 @@ export const commands = {
         })
       )
       .min(1)
-      .max(2000),
+      .max(MAX_PLAYER_QUEUE),
     startIndex: z.number().int().min(0).max(100_000).default(0)
   }),
+  openLocalPlayer: z.object({
+    item: itemRefSchema,
+    filter: filterSchema.extend({ scope: z.literal('downloads') }),
+    libraryId: idSchema.optional(),
+    authorName: z.string().max(500).optional()
+  }),
   playerSession: z.object({ sessionId: z.string().uuid() }),
+  localPlayerQueue: z.object({ sessionId: idSchema }),
   diagnostics: z.object({}),
   cleanExpiredData: z.object({}),
 
@@ -196,7 +204,7 @@ export const commands = {
   interactionTaskItems: z.object({ taskId: idSchema }),
   interactionClearHistory: z.object({}),
   downloadQuery: querySchema,
-  downloadItem: z.object({ platform: platformSchema, workId: workIdSchema }),
+  downloadItem: itemRefSchema.extend({ libraryId: idSchema.optional() }),
   downloadDelete: z.object({ platform: platformSchema, workId: workIdSchema }),
   downloadOpenFolder: z.object({ platform: platformSchema, workId: workIdSchema }),
   downloadFolders: z.object({ workId: workIdSchema.optional(), platform: platformSchema.optional() }),
@@ -529,6 +537,7 @@ export interface DownloadFileInfo {
 }
 
 export interface DownloadItemDetail {
+  libraryId?: string
   item: DownloadItemInfo
   files: DownloadFileInfo[]
   progress: PlaybackPosition | null
@@ -624,7 +633,9 @@ export interface Outputs {
   copyWorkLink: null
   copyAuthorLink: null
   openPlayer: null
-  playerSession: { entries: PlayerQueueEntry[]; startIndex: number }
+  openLocalPlayer: string | null
+  playerSession: PlayerQueue & { initialDetail?: DownloadItemDetail }
+  localPlayerQueue: PlayerQueue | null
   diagnostics: Diagnostics
   downloadStart: DownloadTask
   downloadControl: DownloadTask
@@ -649,6 +660,11 @@ export interface Outputs {
 export type Result<T> =
   | { ok: true; data: T }
   | { ok: false; error: { code: string; message: string; retryAt?: number } }
+
+export interface PlayerQueue {
+  entries: PlayerQueueEntry[]
+  startIndex: number
+}
 
 export interface PlayerQueueEntry {
   platform: string

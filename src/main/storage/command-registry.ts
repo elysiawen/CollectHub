@@ -35,6 +35,7 @@ export function downloadCommands(store: DownloadStore): StorageCommandMap {
     downloadFileFailed: (input) => store.fileFailed(input.fileId, input.error),
     downloadUpdateItemStatus: (input) => store.updateItemStatus(input),
     downloadQuery: (input) => store.query(input),
+    localPlayerQueue: (input) => store.playerQueue(input.filter, input.item),
     downloadItem: (input) => store.item(input.platform, input.workId),
     downloadItemDetail: (input) => store.itemDetail(input.platform, input.workId),
     downloadDeleteItem: (input) => store.deleteItem(input.platform, input.workId),
