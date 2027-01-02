@@ -133,6 +133,7 @@ export interface PixivAjaxResult {
 }
 
 export interface PixivAjaxOptions {
+  signal?: AbortSignal
   method?: 'GET' | 'POST'
   form?: Record<string, string>
 }
@@ -642,10 +643,12 @@ export class PixivEngine {
       throw new AppError('INVALID_INPUT', '无效的 Pixiv 接口地址。')
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
+      options.signal?.throwIfAborted()
       this.beginRequest(state)
       try {
         const win = await this.ensurePixivPage(state)
         this.checkCancelled(state)
+        options.signal?.throwIfAborted()
         const result = await this.pageFetch(win, path, options)
         this.checkCancelled(state)
         return result

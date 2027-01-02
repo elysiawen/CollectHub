@@ -163,6 +163,8 @@ export class Application {
         this.libraryRevision += 1
       },
       getDownloadRoot: () => this.downloadRoot(),
+      getConcurrency: () =>
+        this.preferencesCache?.parallelDownloads ? this.preferencesCache.downloadConcurrency : 1,
       getContentPrefs: () => this.contentPrefs(),
       onAuthRequired
     })
@@ -290,7 +292,7 @@ export class Application {
   ): Promise<{ path: string; localLibraryExists: boolean } | null> {
     if (ensureIdle) {
       const tasks = await this.deps.db.call('downloadTasks', undefined)
-      if (tasks.some((task) => task.status === 'waiting' || task.status === 'running')) {
+      if (tasks.some((task) => task.inflight || task.status === 'waiting' || task.status === 'running')) {
         throw new AppError(
           'DOWNLOAD_BUSY',
           '有下载任务正在进行，请先暂停或停止下载后再更改下载目录。'
@@ -383,7 +385,9 @@ export class Application {
       .filter((task) => ['waiting', 'running', 'paused'].includes(task.status))
       .sort((a, b) => a.createdAt - b.createdAt)
     const downloadTask =
-      activeTasks.find((task) => task.status !== 'paused') ?? activeTasks[0] ?? tasks[0] ?? null
+      activeTasks.find((task) => task.status === 'running') ??
+      activeTasks.find((task) => task.status === 'waiting') ?? activeTasks[0] ?? tasks[0] ?? null
+    const downloadProgressByTask = this.downloads.currentSummaries(activeTasks)
     const interactionTasks = await db.call('interactionTasks', undefined)
     const activeInteractionTasks = interactionTasks
       .filter((task) => ['waiting', 'running', 'paused'].includes(task.status))
@@ -404,7 +408,9 @@ export class Application {
       favorites,
       downloadTask,
       interactionTask,
-      downloadProgress: this.downloads.currentSummary(downloadTask?.id ?? null),
+      downloadProgress: downloadTask ? downloadProgressByTask[downloadTask.id] ?? null : null,
+      downloadProgressByTask,
+      downloadRevision: this.downloads.revision,
       theme,
       preferences,
       libraryRevision: this.libraryRevision,
@@ -509,7 +515,7 @@ export class Application {
           tasks.some(
             (task) =>
               task.accountId === account.id &&
-              (task.status === 'waiting' || task.status === 'running' || task.status === 'paused')
+              (task.inflight || task.status === 'waiting' || task.status === 'running' || task.status === 'paused')
           )
         ) {
           throw new AppError(
@@ -694,6 +700,8 @@ export class Application {
 
       case 'preferences': {
         this.preferencesCache = await db.call('updatePreferences', input.patch)
+        if (input.patch.parallelDownloads !== undefined || input.patch.downloadConcurrency !== undefined)
+          this.downloads.wake()
         this.notify()
         return this.preferencesCache
       }
@@ -996,7 +1004,7 @@ export class Application {
   private async deleteDownload(platform: string, workId: string): Promise<null> {
     const db = this.deps.db
     const active = (await db.call('downloadTasks', undefined)).filter((task) =>
-      ['waiting', 'running', 'paused'].includes(task.status)
+      task.inflight || ['waiting', 'running', 'paused'].includes(task.status)
     )
     for (const task of active) {
       const items = await db.call('downloadTaskItems', { taskId: task.id })
@@ -1048,9 +1056,9 @@ export class Application {
     this.collection.cancel()
     this.favorites.cancel()
     this.auth.cancel()
+    const downloadsStopped = this.downloads.shutdown()
     this.router.release()
-    await this.interactions.shutdown()
-    await this.downloads.shutdown()
+    await Promise.all([this.interactions.shutdown(), downloadsStopped])
     if (this.changeTimer) clearTimeout(this.changeTimer)
     await this.deps.db.close().catch(() => undefined)
   }

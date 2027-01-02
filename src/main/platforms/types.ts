@@ -137,7 +137,8 @@ export interface PlatformAdapter {
   buildDownloadPlan(
     accountId: string,
     workId: string,
-    prefs: DownloadContentPreferences
+    prefs: DownloadContentPreferences,
+    signal?: AbortSignal
   ): Promise<DownloadPlan>
   mediaHeaders(accountId: string, url: string): Promise<Record<string, string>>
 }

@@ -15,7 +15,7 @@ import type {
 import { MAX_LIBRARY_YEAR, MAX_PLAYER_QUEUE, MIN_LIBRARY_YEAR } from '../../shared/contracts'
 import { isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path'
 import { workRelativeDir } from '../../shared/libraryPaths'
-import type { DownloadFileSpec, DownloadItemMetaInput, WorkSeed } from './protocol'
+import type { DownloadFileSpec, DownloadItemMetaInput, Inputs, WorkSeed } from './protocol'
 import { AppError } from '../errors'
 
 type Row = Record<string, any>
@@ -255,6 +255,101 @@ export class DownloadStore {
     return row ? mapTask(row) : null
   }
 
+  recoverTasks(now: number): void {
+    this.transaction(() => {
+      const interrupted = this.db.prepare(`SELECT id FROM download_tasks
+        WHERE status IN ('running','waiting') OR inflight>0 OR (status='stopped' AND pending>0)
+        UNION SELECT taskId FROM download_task_items WHERE status='inflight'`).all()
+      this.db.prepare(`UPDATE download_tasks SET status='paused',
+        errorReason='应用退出或中断；可继续已下载的进度。', updatedAt=?
+        WHERE status IN ('waiting','running')`).run(now)
+      this.db.exec(`UPDATE download_task_items SET status='stopped', reason='已停止。', errorCode='STOPPED'
+        WHERE status IN ('pending','inflight') AND taskId IN (SELECT id FROM download_tasks WHERE status='stopped');
+        UPDATE download_task_items SET status='pending' WHERE status='inflight';`)
+      for (const row of interrupted) this.syncTask(String(row.id), now)
+    })
+  }
+
+  claimNext(): { task: DownloadTask; item: DownloadTaskItem } | null {
+    return this.transaction(() => {
+      const tasks = this.db.prepare(`SELECT id FROM download_tasks
+        WHERE status IN ('waiting','running') AND pending>0 ORDER BY createdAt, rowid`)
+      // Keep the work reserved across tasks until its last file writer has closed.
+      const next = this.db.prepare(`SELECT * FROM download_task_items i
+        WHERE i.taskId=? AND i.status='pending' AND NOT EXISTS (
+          SELECT 1 FROM download_task_items busy WHERE busy.status='inflight'
+            AND busy.platform=i.platform AND busy.workId=i.workId
+        ) ORDER BY i.position LIMIT 1`)
+      for (const task of tasks.all()) {
+        const id = String(task.id)
+        const row = next.get(id) as Row | undefined
+        if (!row) continue
+        const item = this.taskItemStatus({ ...mapTaskItem(row), status: 'inflight', reason: null, errorCode: null })
+        this.db.prepare(`UPDATE download_tasks SET status='running', pending=pending-1,
+          inflight=inflight+1, updatedAt=? WHERE id=?`).run(item.updatedAt, id)
+        return { task: this.task(item.taskId), item }
+      }
+      return null
+    })
+  }
+
+  controlTask(input: Inputs['downloadControlTask']): DownloadTask {
+    return this.transaction(() => {
+      const { taskId, action } = input
+      const task = this.task(taskId)
+      const now = Date.now()
+      if (action === 'pause') {
+        if (task.status !== 'running' && task.status !== 'waiting')
+          throw new AppError('INVALID_INPUT', '当前任务不在运行中，无需暂停。')
+        return this.updateTask({ taskId, status: 'paused', errorReason: input.errorReason ?? null })
+      }
+      if (action === 'resume') {
+        if (task.status === 'waiting') return task
+        if (task.status !== 'paused')
+          throw new AppError('INVALID_INPUT', '只有已暂停的任务可以继续。')
+        return this.updateTask({ taskId, status: task.inflight ? 'running' : 'waiting', errorReason: null })
+      }
+      if (action === 'stop') {
+        if (!['waiting', 'running', 'paused'].includes(task.status))
+          throw new AppError('INVALID_INPUT', '任务已经结束。')
+        this.db.prepare(`UPDATE download_task_items SET status='stopped', reason='已停止。',
+          errorCode='STOPPED', updatedAt=? WHERE taskId=? AND status='pending'`).run(now, taskId)
+        this.updateTask({ taskId, status: 'stopped', finishedAt: now, errorReason: null })
+      } else {
+        if (task.status !== 'partial' && task.status !== 'failed')
+          throw new AppError('INVALID_INPUT', '当前任务没有可重试的失败条目。')
+        this.db.prepare(`UPDATE download_task_items SET status='pending', reason=NULL,
+          errorCode=NULL, updatedAt=? WHERE taskId=? AND status='failed'`).run(now, taskId)
+        this.updateTask({ taskId, status: 'waiting', errorReason: null, finishedAt: null })
+      }
+      return this.syncTask(taskId, now)
+    })
+  }
+
+  finishItem(input: Inputs['downloadFinishItem']): DownloadTask {
+    return this.transaction(() => {
+      const task = this.task(input.taskId)
+      const stopped = task.status === 'stopped' && input.status === 'pending'
+      const status = stopped ? 'stopped' : input.status
+      const now = Date.now()
+      const result = this.db.prepare(`UPDATE download_task_items SET status=?, reason=?, errorCode=?, updatedAt=?
+        WHERE taskId=? AND platform=? AND workId=? AND status='inflight'`).run(
+        status, stopped ? '已停止。' : input.reason, stopped ? 'STOPPED' : input.errorCode,
+        now, task.id, input.platform, input.workId
+      )
+      if (!result.changes) return task
+      if (task.inflight === 1 && !task.pending && status !== 'pending') return this.syncTask(task.id, now)
+      this.db.prepare(`UPDATE download_tasks SET
+        status=CASE WHEN inflight=1 AND status='running' THEN 'waiting' ELSE status END,
+        inflight=inflight-1, pending=pending+?,
+        success=success+?, skipped=skipped+?, failed=failed+?, updatedAt=? WHERE id=?`).run(
+        Number(status === 'pending'), Number(status === 'completed'), Number(status === 'skipped'),
+        Number(status === 'failed'), now, task.id
+      )
+      return this.task(task.id)
+    })
+  }
+
   updateTask(input: {
     taskId: string
     status?: DownloadTask['status']
@@ -312,64 +407,66 @@ export class DownloadStore {
   }
 
   recalcTask(taskId: string, now: number): DownloadTask {
-    return this.transaction(() => {
-      const task = this.task(taskId)
-      const counts = this.db
-        .prepare(
-          `SELECT count(*) AS total,
-            COALESCE(sum(status='pending'),0) AS pending,
-            COALESCE(sum(status='inflight'),0) AS inflight,
-            COALESCE(sum(status='completed'),0) AS success,
-            COALESCE(sum(status='skipped'),0) AS skipped,
-            COALESCE(sum(status='failed'),0) AS failed,
-            COALESCE(sum(status='stopped'),0) AS stopped
-           FROM download_task_items WHERE taskId=?`
-        )
-        .get(taskId) as Row
-      const pending = Number(counts.pending)
-      const inflight = Number(counts.inflight)
-      const success = Number(counts.success)
-      const skipped = Number(counts.skipped)
-      const failed = Number(counts.failed)
-      let status = task.status
-      let finishedAt = task.finishedAt
-      let errorReason = task.errorReason
-      if (status === 'running' && pending + inflight === 0) {
-        if (failed > 0) {
-          status = success + skipped > 0 ? 'partial' : 'failed'
-          errorReason = `${failed} 个作品下载失败，可重试失败项。`
-        } else if (counts.stopped > 0) {
-          status = 'stopped'
-        } else {
-          status = 'completed'
-          errorReason = null
-        }
-        finishedAt = now
+    return this.transaction(() => this.syncTask(taskId, now))
+  }
+
+  private syncTask(taskId: string, now: number): DownloadTask {
+    const task = this.task(taskId)
+    const counts = this.db
+      .prepare(
+        `SELECT count(*) AS total,
+          COALESCE(sum(status='pending'),0) AS pending,
+          COALESCE(sum(status='inflight'),0) AS inflight,
+          COALESCE(sum(status='completed'),0) AS success,
+          COALESCE(sum(status='skipped'),0) AS skipped,
+          COALESCE(sum(status='failed'),0) AS failed,
+          COALESCE(sum(status='stopped'),0) AS stopped
+         FROM download_task_items WHERE taskId=?`
+      )
+      .get(taskId) as Row
+    const pending = Number(counts.pending)
+    const inflight = Number(counts.inflight)
+    const success = Number(counts.success)
+    const skipped = Number(counts.skipped)
+    const failed = Number(counts.failed)
+    let status = task.status
+    let finishedAt = task.finishedAt
+    let errorReason = task.errorReason
+    if ((status === 'running' || status === 'paused') && pending + inflight === 0) {
+      if (failed > 0) {
+        status = success + skipped > 0 ? 'partial' : 'failed'
+        errorReason = `${failed} 个作品下载失败，可重试失败项。`
+      } else if (counts.stopped > 0) {
+        status = 'stopped'
+      } else {
+        status = 'completed'
+        errorReason = null
       }
-      this.db
-        .prepare(
-          `UPDATE download_tasks SET status=?, total=?, pending=?, inflight=?, success=?, skipped=?, failed=?, errorReason=?, finishedAt=?, updatedAt=? WHERE id=?`
-        )
-        .run(
-          status,
-          Number(counts.total),
-          pending,
-          inflight,
-          success,
-          skipped,
-          failed,
-          errorReason,
-          finishedAt,
-          now,
-          taskId
-        )
-      return this.task(taskId)
-    })
+      finishedAt = now
+    }
+    this.db
+      .prepare(
+        `UPDATE download_tasks SET status=?, total=?, pending=?, inflight=?, success=?, skipped=?, failed=?, errorReason=?, finishedAt=?, updatedAt=? WHERE id=?`
+      )
+      .run(
+        status,
+        Number(counts.total),
+        pending,
+        inflight,
+        success,
+        skipped,
+        failed,
+        errorReason,
+        finishedAt,
+        now,
+        taskId
+      )
+    return this.task(taskId)
   }
 
   clearTasks(): null {
     this.db
-      .prepare(`DELETE FROM download_tasks WHERE status IN ('completed','partial','failed','stopped')`)
+      .prepare(`DELETE FROM download_tasks WHERE inflight=0 AND status IN ('completed','partial','failed','stopped')`)
       .run()
     return null
   }

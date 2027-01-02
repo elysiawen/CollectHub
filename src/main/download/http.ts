@@ -21,7 +21,8 @@ export interface ProbeResult {
 export function probeUrl(
   url: string,
   headers: Record<string, string>,
-  redirects = 5
+  redirects = 5,
+  signal?: AbortSignal
 ): Promise<ProbeResult> {
   return new Promise((resolve, reject) => {
     let settled = false
@@ -33,7 +34,7 @@ export function probeUrl(
     const attempt = (current: string, left: number) => {
       const req = httpsRequest(
         current,
-        { method: 'GET', headers: { ...headers, Range: 'bytes=0-0', Accept: '*/*' } },
+        { method: 'GET', signal, headers: { ...headers, Range: 'bytes=0-0', Accept: '*/*' } },
         (res) => {
           const status = res.statusCode ?? 0
           const location = headerValue(res.headers.location)
@@ -106,7 +107,8 @@ export async function downloadToPart(options: {
     let req: ReturnType<typeof httpsRequest> | null = null
     let res: import('node:http').IncomingMessage | null = null
     let stream: ReturnType<typeof createWriteStream> | null = null
-    let restartOn416 = existing > 0
+    let canRestart = existing > 0
+    let rangeTotal: number | null = null
     let writeFailed = false
 
     const cleanup = () => {
@@ -119,7 +121,9 @@ export async function downloadToPart(options: {
       if (settled) return
       settled = true
       cleanup()
-      fn()
+      // A resumed transfer must see the final on-disk size of the previous writer.
+      if (stream && !stream.closed) stream.once('close', fn)
+      else fn()
     }
     const onAbort = () => {
       finish(() => reject(new AppError('CANCELLED', '下载已暂停或取消。')))
@@ -139,6 +143,10 @@ export async function downloadToPart(options: {
           headers: { ...options.headers, Range: `bytes=${startOffset}-`, Accept: '*/*' }
         },
         async (response) => {
+          if (settled) {
+            response.destroy()
+            return
+          }
           res = response
           const status = response.statusCode ?? 0
           const location = headerValue(response.headers.location)
@@ -151,10 +159,11 @@ export async function downloadToPart(options: {
             }
             return
           }
-          if (status === 416 && restartOn416) {
-            restartOn416 = false
+          if (status === 416 && canRestart && startOffset > 0) {
+            canRestart = false
+            rangeTotal = null
             response.resume()
-            await fs.unlink(options.partPath).catch(() => undefined)
+            // Let the replacement response truncate the part file when it starts writing.
             try {
               await attempt(current, left, 0)
             } catch (error) {
@@ -170,19 +179,29 @@ export async function downloadToPart(options: {
             return
           }
           const contentType = headerValue(response.headers['content-type'])
-          const contentRange = headerValue(response.headers['content-range'])
-          const rangeMatch = contentRange?.match(/\/(\d+)\s*$/)
-          const lengthHeader = Number(headerValue(response.headers['content-length']) ?? '')
-          const append = status === 206 && startOffset > 0
-          const offset = append ? startOffset : 0
-          const total =
-            rangeMatch && Number.isFinite(Number(rangeMatch[1]))
-              ? Number(rangeMatch[1])
-              : Number.isFinite(lengthHeader) && lengthHeader > 0
-                ? offset + lengthHeader
-                : null
-          const target = options.partPath
-          stream = createWriteStream(target, { flags: append ? 'a' : 'w' })
+          const length = Number(headerValue(response.headers['content-length']))
+          let offset = 0
+          let total = Number.isSafeInteger(length) && length > 0 ? length : null
+          let expectedEnd = total
+          if (status === 206) {
+            const range = headerValue(response.headers['content-range'])?.match(/^bytes (\d+)-(\d+)\/(\d+|\*)$/i)
+            offset = Number(range?.[1])
+            const end = Number(range?.[2])
+            const size = range?.[3] === '*' ? end + 1 : Number(range?.[3])
+            if (
+              !Number.isSafeInteger(size) || end < offset || end >= size ||
+              (offset !== startOffset && !(offset === 0 && end + 1 === size)) ||
+              (offset > 0 && rangeTotal !== null && rangeTotal !== size) ||
+              (total !== null && total !== end - offset + 1)
+            ) {
+              finish(() => reject(new AppError('DOWNLOAD_HTTP', '服务器返回的下载范围有误。')))
+              return
+            }
+            expectedEnd = end + 1
+            rangeTotal = size
+            total = size
+          }
+          stream = createWriteStream(options.partPath, { flags: offset ? 'a' : 'w' })
           let loaded = offset
           options.onProgress?.({ loaded, total })
           stream.on('error', () => {
@@ -195,6 +214,7 @@ export async function downloadToPart(options: {
             finish(() => reject(new AppError('DOWNLOAD_NETWORK', `下载连接中断：${error.message}`)))
           })
           response.on('data', (chunk: Buffer) => {
+            if (settled) return
             loaded += chunk.length
             options.onProgress?.({ loaded, total })
           })
@@ -205,10 +225,21 @@ export async function downloadToPart(options: {
           response.pipe(stream)
           stream.on('finish', () => {
             if (writeFailed) return
-            const bytes = stream?.bytesWritten ?? 0
+            const bytes = offset + (stream?.bytesWritten ?? 0)
+            if (bytes === 0 || (expectedEnd !== null && bytes !== expectedEnd)) {
+              finish(() => reject(new AppError('DOWNLOAD_NETWORK', '文件下载不完整，可继续重试。')))
+              return
+            }
+            // Some CDNs cap each range even with an open-ended request.
+            if (total !== null && bytes < total) {
+              stream?.once('close', () => {
+                void attempt(current, left, bytes).catch((error) => finish(() => reject(error)))
+              })
+              return
+            }
             finish(() =>
               resolve({
-                bytes: append ? offset + bytes : bytes,
+                bytes,
                 totalBytes: total,
                 contentType,
                 finalUrl: current

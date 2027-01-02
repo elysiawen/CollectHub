@@ -294,13 +294,15 @@ export class DouyinAdapter implements PlatformAdapter {
   async buildDownloadPlan(
     accountId: string,
     workId: string,
-    prefs: DownloadContentPreferences
+    prefs: DownloadContentPreferences,
+    signal?: AbortSignal
   ): Promise<DownloadPlan> {
     const data = await this.engine.request(accountId, 'detail', {
       aweme_id: workId,
       publish_video_strategy_type: '2',
       pc_client_type: '1'
-    })
+    }, signal)
+    signal?.throwIfAborted()
     const detail = object(data.aweme_detail)
     if (!detail || !Object.keys(detail).length)
       throw new AppError('WORK_UNAVAILABLE', '暂时无法取得作品详情，可能作品已不可访问。')
@@ -322,7 +324,7 @@ export class DouyinAdapter implements PlatformAdapter {
       if (uri) {
         try {
           const headers = await this.mediaHeaders(accountId, this.mediaReferer)
-          const probe = await probeUrl(originalQualityUrl(uri), headers)
+          const probe = await probeUrl(originalQualityUrl(uri), headers, 5, signal)
           if (probe.status === 200 || probe.status === 206) {
             if (probe.totalSize && (!best || best.dataSize === 0 || probe.totalSize >= best.dataSize)) {
               chosenUrl = probe.finalUrl

@@ -1112,7 +1112,8 @@ export class XhsEngine {
     accountId: string,
     kind: 'likes' | 'favorites',
     remoteId: string,
-    cursor: string
+    cursor: string,
+    signal?: AbortSignal
   ): Promise<{
     json: unknown | null
     terminal: boolean
@@ -1121,6 +1122,7 @@ export class XhsEngine {
   }> {
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
+      signal?.throwIfAborted()
       this.beginRequest(state)
       try {
         const slot = kind === 'likes' ? state.likes : state.favorites
@@ -1172,10 +1174,12 @@ export class XhsEngine {
     accountId: string,
     workId: string,
     xsecToken: string | null,
-    xsecSource = 'pc_liked'
+    xsecSource = 'pc_liked',
+    signal?: AbortSignal
   ): Promise<string> {
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
+      signal?.throwIfAborted()
       this.beginRequest(state)
       try {
         let win: BrowserWindow
@@ -1189,6 +1193,7 @@ export class XhsEngine {
         } else {
           win = await this.openSlotWindow(state, main, `${XHS_ORIGIN}/explore`)
         }
+        signal?.throwIfAborted()
         const query = xsecToken
           ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=${encodeURIComponent(xsecSource)}`
           : ''
@@ -1341,9 +1346,10 @@ export class XhsEngine {
     throw new AppError('TIMEOUT', '小红书未加载更多回复，请稍后重试。')
   }
 
-  searchNoteToken(accountId: string, keyword: string, workId: string): Promise<string | null> {
+  searchNoteToken(accountId: string, keyword: string, workId: string, signal?: AbortSignal): Promise<string | null> {
     const state = this.stateFor(accountId)
     return this.enqueue(state, async () => {
+      signal?.throwIfAborted()
       this.beginRequest(state)
       try {
         const query = keyword.trim().slice(0, 500)
@@ -1353,6 +1359,7 @@ export class XhsEngine {
         const deadline = Date.now() + 25_000
         while (Date.now() < deadline) {
           this.checkCancelled(state)
+          signal?.throwIfAborted()
           const captures = state.search.captures
           const capture = [...captures].reverse().find(
             (item) =>

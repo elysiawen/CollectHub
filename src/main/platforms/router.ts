@@ -175,9 +175,10 @@ export class PlatformRouter implements PlatformAdapter {
   buildDownloadPlan(
     accountId: string,
     workId: string,
-    prefs: DownloadContentPreferences
+    prefs: DownloadContentPreferences,
+    signal?: AbortSignal
   ): Promise<DownloadPlan> {
-    return this.adapterFor(accountId).buildDownloadPlan(accountId, workId, prefs)
+    return this.adapterFor(accountId).buildDownloadPlan(accountId, workId, prefs, signal)
   }
 
   mediaHeaders(accountId: string, url: string): Promise<Record<string, string>> {

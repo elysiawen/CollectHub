@@ -131,17 +131,17 @@ export class XhsAdapter implements PlatformAdapter {
     return remoteId
   }
 
-  async fetchLikesPage(accountId: string, remoteId: string, cursor: string): Promise<LikesPageResult> {
+  async fetchLikesPage(accountId: string, remoteId: string, cursor: string, signal?: AbortSignal): Promise<LikesPageResult> {
     const id = remoteId || (await this.resolveRemoteId(accountId))
-    const captured = await this.engine.captureListPage(accountId, 'likes', id, cursor)
+    const captured = await this.engine.captureListPage(accountId, 'likes', id, cursor, signal)
     if (captured.snapshot) return parseXhsSnapshot(captured.snapshot, this.id)
     if (captured.terminal) return { items: [], cursor: '0', hasMore: false }
     return parseXhsListPage(captured.json, 'likes', cursor, this.id)
   }
 
-  async fetchFavoritesPage(accountId: string, cursor: string): Promise<FavoritesPageResult> {
+  async fetchFavoritesPage(accountId: string, cursor: string, signal?: AbortSignal): Promise<FavoritesPageResult> {
     const remoteId = await this.resolveRemoteId(accountId)
-    const captured = await this.engine.captureListPage(accountId, 'favorites', remoteId, cursor)
+    const captured = await this.engine.captureListPage(accountId, 'favorites', remoteId, cursor, signal)
     if (captured.snapshot) return parseXhsSnapshot(captured.snapshot, this.id)
     if (captured.terminal) return { items: [], cursor: '0', hasMore: false }
     return parseXhsListPage(captured.json, 'favorites', cursor, this.id)
@@ -163,15 +163,18 @@ export class XhsAdapter implements PlatformAdapter {
     accountId: string,
     remoteId: string,
     kind: 'likes' | 'favorites',
-    workId: string
+    workId: string,
+    signal?: AbortSignal
   ): Promise<string | null> {
     let cursor = '0'
     const seen = new Set<string>()
     for (let page = 0; page < 20; page += 1) {
+      signal?.throwIfAborted()
       const result =
         kind === 'likes'
-          ? await this.fetchLikesPage(accountId, remoteId, cursor)
-          : await this.fetchFavoritesPage(accountId, cursor)
+          ? await this.fetchLikesPage(accountId, remoteId, cursor, signal)
+          : await this.fetchFavoritesPage(accountId, cursor, signal)
+      signal?.throwIfAborted()
       for (const item of result.items) {
         if (item.xsecToken) await this.rememberToken(item.id, item.xsecToken)
       }
@@ -187,7 +190,8 @@ export class XhsAdapter implements PlatformAdapter {
 
   private async refreshToken(
     accountId: string,
-    workId: string
+    workId: string,
+    signal?: AbortSignal
   ): Promise<{ token: string; source: 'pc_liked' | 'pc_search' } | null> {
     let kind: 'likes' | 'favorites' | null = null
     try {
@@ -205,8 +209,9 @@ export class XhsAdapter implements PlatformAdapter {
       const sources: Array<'likes' | 'favorites'> =
         kind === 'favorites' ? ['favorites', 'likes'] : ['likes', 'favorites']
       for (const source of sources) {
+        signal?.throwIfAborted()
         try {
-          const token = await this.scanListForToken(accountId, remoteId, source, workId)
+          const token = await this.scanListForToken(accountId, remoteId, source, workId, signal)
           if (token) {
             this.tokenSources.set(workId, 'pc_liked')
             return { token, source: 'pc_liked' }
@@ -225,7 +230,8 @@ export class XhsAdapter implements PlatformAdapter {
     const title = await this.titleFor(workId)
     if (!title) return null
     try {
-      const token = await this.engine.searchNoteToken(accountId, title, workId)
+      signal?.throwIfAborted()
+      const token = await this.engine.searchNoteToken(accountId, title, workId, signal)
       if (token) {
         this.tokenSources.set(workId, 'pc_search')
         return { token, source: 'pc_search' }
@@ -246,11 +252,13 @@ export class XhsAdapter implements PlatformAdapter {
     accountId: string,
     workId: string,
     token: string | null,
-    source: 'pc_liked' | 'pc_search'
+    source: 'pc_liked' | 'pc_search',
+    signal?: AbortSignal
   ): Promise<ReturnType<typeof parseXhsNoteHtml> | null> {
+    signal?.throwIfAborted()
     try {
       return parseXhsNoteHtml(
-        await this.engine.fetchNoteHtml(accountId, workId, token, source),
+        await this.engine.fetchNoteHtml(accountId, workId, token, source, signal),
         workId
       )
     } catch (error) {
@@ -264,7 +272,7 @@ export class XhsAdapter implements PlatformAdapter {
     }
   }
 
-  private async loadNote(accountId: string, workId: string) {
+  private async loadNote(accountId: string, workId: string, signal?: AbortSignal) {
     const storedToken = await this.tokenFor(workId)
     let usedToken: string | null = null
     let parsed = storedToken
@@ -272,26 +280,29 @@ export class XhsAdapter implements PlatformAdapter {
           accountId,
           workId,
           storedToken,
-          this.tokenSources.get(workId) ?? 'pc_liked'
+          this.tokenSources.get(workId) ?? 'pc_liked',
+          signal
         )
       : null
     if (parsed?.note) usedToken = storedToken
     if (!parsed?.note) {
       if (parsed?.loggedIn === false)
         throw new AppError('AUTH_REQUIRED', '小红书登录状态已失效，请重新登录。', 'http.auth')
-      parsed = await this.fetchParsedNote(accountId, workId, null, 'pc_liked')
+      parsed = await this.fetchParsedNote(accountId, workId, null, 'pc_liked', signal)
       usedToken = null
     }
     if (!parsed?.note) {
       if (parsed?.loggedIn === false)
         throw new AppError('AUTH_REQUIRED', '小红书登录状态已失效，请重新登录。', 'http.auth')
-      const refreshed = await this.refreshToken(accountId, workId)
+      signal?.throwIfAborted()
+      const refreshed = await this.refreshToken(accountId, workId, signal)
       if (refreshed) {
         parsed = await this.fetchParsedNote(
           accountId,
           workId,
           refreshed.token,
-          refreshed.source
+          refreshed.source,
+          signal
         )
         if (parsed?.note) {
           usedToken = refreshed.token
@@ -365,9 +376,10 @@ export class XhsAdapter implements PlatformAdapter {
   async buildDownloadPlan(
     accountId: string,
     workId: string,
-    prefs: DownloadContentPreferences
+    prefs: DownloadContentPreferences,
+    signal?: AbortSignal
   ): Promise<DownloadPlan> {
-    const note = await this.loadNote(accountId, workId)
+    const note = await this.loadNote(accountId, workId, signal)
     return buildXhsDownloadPlan(note, workId, prefs, this.id)
   }
 

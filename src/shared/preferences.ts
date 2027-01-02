@@ -77,8 +77,15 @@ export const downloadContentSchema = z.object({
 export type DownloadContentPreferences = z.infer<typeof downloadContentSchema>
 export const downloadContentInputSchema = downloadContentSchema.partial()
 
+const MAX_DOWNLOAD_CONCURRENCY = 10
+export const downloadConcurrencyOptions = Array.from({ length: MAX_DOWNLOAD_CONCURRENCY - 1 }, (_, i) => i + 2)
+export const DEFAULT_DOWNLOAD_CONCURRENCY = 3
+export const downloadConcurrencySchema = z.number().int().min(2).max(MAX_DOWNLOAD_CONCURRENCY)
+
 export const appPreferencesSchema = z.object({
   downloadRoot: z.string().default(''),
+  parallelDownloads: z.boolean().default(false),
+  downloadConcurrency: downloadConcurrencySchema.default(DEFAULT_DOWNLOAD_CONCURRENCY),
   downloadContent: downloadContentSchema,
   playback: playbackPreferencesSchema,
   closeToTray: z.boolean().default(true)
@@ -86,6 +93,8 @@ export const appPreferencesSchema = z.object({
 export type AppPreferences = z.infer<typeof appPreferencesSchema>
 
 export const preferencesPatchSchema = z.object({
+  parallelDownloads: z.boolean().optional(),
+  downloadConcurrency: downloadConcurrencySchema.optional(),
   downloadContent: downloadContentInputSchema.optional(),
   playback: playbackPreferencesInputSchema.optional(),
   closeToTray: z.boolean().optional()

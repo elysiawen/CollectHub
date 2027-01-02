@@ -1,5 +1,7 @@
 import type { PlaybackPosition, Theme } from '../../shared/contracts'
 import {
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  downloadConcurrencySchema,
   downloadContentSchema,
   playbackPreferencesSchema,
   shortcutActions,
@@ -37,6 +39,10 @@ export class SettingsStore extends BaseStore {
       : playbackPreferencesSchema.parse({ ...base, shortcuts: undefined })
     return {
       downloadRoot: this.setting('downloadRoot') ?? '',
+      parallelDownloads: this.boolSetting('download.parallel', false),
+      downloadConcurrency: downloadConcurrencySchema.catch(DEFAULT_DOWNLOAD_CONCURRENCY).parse(
+        this.numSetting('download.concurrency', DEFAULT_DOWNLOAD_CONCURRENCY)
+      ),
       downloadContent,
       playback,
       closeToTray: this.boolSetting('window.closeToTray', true)
@@ -51,6 +57,10 @@ export class SettingsStore extends BaseStore {
     }
     if (patch.closeToTray !== undefined)
       this.setSetting('window.closeToTray', patch.closeToTray ? '1' : '0')
+    if (patch.parallelDownloads !== undefined)
+      this.setSetting('download.parallel', patch.parallelDownloads ? '1' : '0')
+    if (patch.downloadConcurrency !== undefined)
+      this.setSetting('download.concurrency', String(patch.downloadConcurrency))
     if (patch.downloadContent) {
       for (const key of ['video', 'images', 'liveVideos', 'music', 'cover'] as const) {
         const value = patch.downloadContent[key]

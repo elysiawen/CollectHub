@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 export const LOCAL_SCHEMA_VERSION = 4
 
 export interface StorageMigration {
@@ -9,7 +9,17 @@ export interface StorageMigration {
 }
 
 const migrations: Record<'online' | 'local', StorageMigration[]> = {
-  online: [],
+  online: [
+    {
+      version: 2,
+      up(db) {
+        db.exec(`
+          CREATE INDEX download_queue ON download_task_items(taskId, status, position);
+          CREATE INDEX download_active_work ON download_task_items(platform, workId) WHERE status='inflight';
+        `)
+      }
+    }
+  ],
   local: [
     {
       version: 2,

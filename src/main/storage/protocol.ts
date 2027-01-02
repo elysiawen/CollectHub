@@ -32,6 +32,8 @@ import type {
 export interface PreferencesUpdate {
   theme?: Theme
   downloadRoot?: string
+  parallelDownloads?: boolean
+  downloadConcurrency?: number
   downloadContent?: Partial<DownloadContentPreferences>
   closeToTray?: boolean
   playback?: {
@@ -245,6 +247,20 @@ export interface Inputs {
   downloadTask: { taskId: string }
   downloadTaskItems: { taskId: string }
   downloadNextTask: undefined
+  downloadClaimNext: undefined
+  downloadControlTask: {
+    taskId: string
+    action: 'pause' | 'stop' | 'resume' | 'retry'
+    errorReason?: string
+  }
+  downloadFinishItem: {
+    taskId: string
+    platform: string
+    workId: string
+    status: 'pending' | 'completed' | 'failed' | 'skipped'
+    reason: string | null
+    errorCode: string | null
+  }
   downloadUpdateTask: {
     taskId: string
     status?: DownloadTask['status']
@@ -418,6 +434,9 @@ export interface Replies {
   downloadTask: DownloadTask | null
   downloadTaskItems: DownloadTaskItem[]
   downloadNextTask: DownloadTask | null
+  downloadClaimNext: { task: DownloadTask; item: DownloadTaskItem } | null
+  downloadControlTask: DownloadTask
+  downloadFinishItem: DownloadTask
   downloadUpdateTask: DownloadTask
   downloadTaskItemStatus: DownloadTaskItem
   downloadRecalcTask: DownloadTask

@@ -433,10 +433,14 @@ export class DouyinEngine {
   request(
     accountId: string,
     operation: Operation,
-    parameters: Record<string, string> = {}
+    parameters: Record<string, string> = {},
+    signal?: AbortSignal
   ): Promise<Record<string, any>> {
     const state = this.stateFor(accountId)
-    const run = state.lane.then(() => this.doRequest(accountId, operation, parameters))
+    const run = state.lane.then(() => {
+      signal?.throwIfAborted()
+      return this.doRequest(accountId, operation, parameters, signal)
+    })
     state.lane = run.then(
       () => undefined,
       () => undefined
@@ -447,7 +451,8 @@ export class DouyinEngine {
   private async doRequest(
     accountId: string,
     operation: Operation,
-    parameters: Record<string, string>
+    parameters: Record<string, string>,
+    signal?: AbortSignal
   ): Promise<Record<string, any>> {
     const state = this.stateFor(accountId)
     this.disarmIdle(state)
@@ -469,6 +474,8 @@ export class DouyinEngine {
       rejectCancelled = reject
     })
     state.cancelRequest = cancelRequest
+    const onAbort = () => cancelRequest()
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
       const ready = this.ensure(accountId)
       win = await Promise.race([ready, cancelled])
@@ -518,6 +525,7 @@ export class DouyinEngine {
       throw new AppError('NETWORK_ERROR', '接口未正常返回，请检查抖音窗口后重试。')
     } finally {
       if (timer) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
       if (state.cancelRequest === cancelRequest) state.cancelRequest = null
       if (
         this.states.get(accountId) === state &&

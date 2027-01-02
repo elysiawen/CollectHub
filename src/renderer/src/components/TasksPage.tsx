@@ -79,7 +79,7 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
     return () => {
       cancelled = true
     }
-  }, [snapshot.libraryRevision, snapshot.downloadTask?.updatedAt, notify])
+  }, [snapshot.libraryRevision, snapshot.downloadRevision, notify])
 
   useEffect(() => {
     let cancelled = false
@@ -114,7 +114,7 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
     return () => {
       cancelled = true
     }
-  }, [expandedId, tasks, snapshot.downloadTask?.updatedAt, snapshot.libraryRevision])
+  }, [expandedId, tasks])
 
   useEffect(() => {
     if (!interactionExpandedId) {
@@ -251,9 +251,8 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
     )
   }
 
-  const progress = snapshot.downloadProgress
   const finishedDownloadCount = tasks.filter((task) =>
-    TERMINAL_STATUSES.includes(task.status)
+    task.inflight === 0 && TERMINAL_STATUSES.includes(task.status)
   ).length
   const finishedInteractionCount = interactionTasks.filter((task) =>
     TERMINAL_STATUSES.includes(task.status)
@@ -311,7 +310,7 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
         ) : (
           tasks.map((task) => {
             const isExpanded = expandedId === task.id
-            const live = progress && progress.taskId === task.id && task.status === 'running'
+            const progress = snapshot.downloadProgressByTask[task.id]
             return (
               <div className="task-card" key={task.id}>
                 <div className="task-head">
@@ -343,7 +342,7 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
                   <div className="progress">
                     <span style={{ width: `${progressOf(task)}%` }} />
                   </div>
-                  {live ? (
+                  {progress && task.status === 'running' ? (
                     <span className="muted nowrap">
                       {formatBytes(progress.bytesDone)}
                       {progress.bytesTotal > 0
@@ -360,11 +359,7 @@ export function TasksPage(props: { snapshot: Snapshot; notify: Notify }) {
                   <span>成功 {task.success}</span>
                   <span>跳过 {task.skipped}</span>
                   <span>失败 {task.failed}</span>
-                  {live ? (
-                    <span>
-                      条目 {progress.itemsDone + progress.itemsFailed}/{progress.itemsTotal}
-                    </span>
-                  ) : null}
+                  {task.inflight > 0 && task.status === 'running' && <span>下载中 {task.inflight}</span>}
                   {task.errorReason ? (
                     <span className="dl-error">{task.errorReason}</span>
                   ) : null}

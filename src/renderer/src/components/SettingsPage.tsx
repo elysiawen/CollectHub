@@ -20,6 +20,8 @@ import type {
   UpdateState
 } from '../../../shared/contracts'
 import {
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  downloadConcurrencyOptions,
   keyLabel,
   playbackRates,
   shortcutActionIds,
@@ -49,6 +51,8 @@ import { Dialog } from './Dialog'
 type Notify = (text: string, kind?: 'info' | 'error' | 'success') => void
 
 interface SettingsPatch {
+  parallelDownloads?: boolean
+  downloadConcurrency?: number
   downloadContent?: Partial<AppPreferences['downloadContent']>
 }
 
@@ -448,6 +452,31 @@ export function SettingsPage(props: {
                 <p className="hint">
                   文件按平台、作者 ID 和作品 ID 分层存放。选择目录后会读取其中的 local-library.db，首次使用时自动创建。
                 </p>
+              </section>
+              <section className="settings-section">
+                <h2>下载队列</h2>
+                <ToggleSetting
+                  label="多作品并行下载"
+                  hint="所有任务共用并发数。关闭或调低并发数时，正在下载的作品会继续完成。"
+                  checked={prefs.parallelDownloads}
+                  onChange={(checked) => void savePatch({ parallelDownloads: checked })}
+                />
+                {prefs.parallelDownloads && (
+                  <SettingRow label="同时下载作品数">
+                    <select
+                      className="select"
+                      aria-label="同时下载作品数"
+                      value={prefs.downloadConcurrency}
+                      onChange={(event) => void savePatch({ downloadConcurrency: Number(event.target.value) })}
+                    >
+                      {downloadConcurrencyOptions.map((count) => (
+                        <option key={count} value={count}>
+                          {count} 个{count === DEFAULT_DOWNLOAD_CONCURRENCY ? '（默认）' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </SettingRow>
+                )}
               </section>
               <section className="settings-section">
                 <h2>下载内容</h2>

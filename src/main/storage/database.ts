@@ -83,12 +83,7 @@ export class Store {
             `UPDATE saved_tasks SET status='paused', reason='应用退出或中断；可继续已保存进度。', errorCode='INTERRUPTED', updatedAt=? WHERE status='running'`
           )
           .run(now)
-        this.db
-          .prepare(
-            `UPDATE download_tasks SET status='paused', errorReason='应用退出或中断；可继续已下载的进度。', updatedAt=? WHERE status IN ('waiting','running')`
-          )
-          .run(now)
-        this.db.prepare(`UPDATE download_task_items SET status='pending' WHERE status='inflight'`).run()
+        this.downloads.recoverTasks(now)
         this.db
           .prepare(
             `UPDATE interaction_tasks SET status='paused', errorReason='应用退出或中断；可继续已取消的进度。', updatedAt=? WHERE status IN ('waiting','running')`

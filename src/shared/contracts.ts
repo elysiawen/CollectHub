@@ -572,6 +572,8 @@ export interface Snapshot {
   downloadTask: DownloadTask | null
   interactionTask: InteractionTask | null
   downloadProgress: DownloadProgressSummary | null
+  downloadProgressByTask: Record<string, DownloadProgressSummary>
+  downloadRevision: number
   theme: Theme
   preferences: AppPreferences
   libraryRevision: number

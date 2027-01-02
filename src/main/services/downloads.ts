@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { DownloadContentPreferences } from '../../shared/preferences'
 import type {
   DownloadFileInfo,
@@ -13,10 +14,11 @@ import { downloadToPart, extensionForContentType } from '../download/http'
 import { getAdapter } from '../platforms'
 import type { PlatformAdapter, PlannedFile } from '../platforms/types'
 import type { Database } from '../storage/client'
-import { sleep } from './retry'
+import type { Inputs, Replies } from '../storage/protocol'
 
 type TaskOutcome =
   | { kind: 'ok' }
+  | { kind: 'skipped' }
   | { kind: 'error'; reason: string; code: string }
   | { kind: 'stopped' }
   | { kind: 'needsAuth'; reason: string; code: string; accountId: string }
@@ -31,18 +33,38 @@ interface FileSpec extends PlannedFile {
   filePath: string
 }
 
+interface ActiveDownload {
+  taskId: string
+  controller: AbortController
+  progress: Map<number, FileProgress>
+}
+
+function isDatabaseBusy(error: unknown): boolean {
+  return error instanceof AppError && (error.code === 'SQLITE_BUSY' || error.code === 'SQLITE_LOCKED')
+}
+
+// Only race platform lookups. File writers must finish closing before a slot is reused.
+async function awaitPreparation<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([request, cancelled])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 export class DownloadManager {
-  private loopRunning = false
-  private loopPromise: Promise<void> | null = null
+  private readonly active = new Map<ActiveDownload, Promise<void>>()
+  private queue = Promise.resolve()
+  private claimQueued = false
   private disposed = false
-  private activeTaskId: string | null = null
-  private controlIntent: 'pause' | 'stop' | null = null
-  private itemAbort: AbortController | null = null
-  private progress = new Map<number, FileProgress>()
-  private summary: DownloadProgressSummary | null = null
-  private baseBytes = { done: 0, total: 0 }
-  private counts = { total: 0, done: 0, failed: 0 }
-  private lastDbProgressAt = new Map<number, number>()
+  private retryTimer?: ReturnType<typeof setTimeout>
+  revision = 0
   private lastNotifyAt = 0
 
   constructor(
@@ -51,34 +73,119 @@ export class DownloadManager {
       changed: () => void
       libraryChanged: () => void
       getDownloadRoot: () => string | null
+      getConcurrency: () => number
       getContentPrefs: () => DownloadContentPreferences
       onAuthRequired: (accountId: string, kind: 'login' | 'verification') => void
     }
   ) {}
 
-  currentSummary(taskId: string | null): DownloadProgressSummary | null {
-    if (!this.summary || !taskId || this.summary.taskId !== taskId) return null
-    return this.summary
+  currentSummaries(tasks: DownloadTask[]): Record<string, DownloadProgressSummary> {
+    const summaries: Record<string, DownloadProgressSummary> = {}
+    for (const task of tasks) {
+      if (task.status !== 'running' || !task.inflight) continue
+      let bytesDone = 0
+      let bytesTotal = 0
+      for (const download of this.active.keys()) {
+        if (download.taskId !== task.id) continue
+        for (const file of download.progress.values()) {
+          bytesDone += file.loaded
+          bytesTotal += Math.max(file.loaded, file.total ?? 0)
+        }
+      }
+      summaries[task.id] = {
+        taskId: task.id,
+        itemsTotal: task.total,
+        itemsDone: task.success + task.skipped,
+        itemsFailed: task.failed,
+        bytesDone,
+        bytesTotal
+      }
+    }
+    return summaries
+  }
+
+  private taskChanged(): void {
+    this.revision += 1
+    this.deps.changed()
+  }
+
+  // Serialize claims and controls only. File transfers run outside this queue.
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation)
+    this.queue = result.then(() => undefined, () => undefined)
+    return result
+  }
+
+  // SQLite has rolled back a busy transaction. Retry the write, never the network transfer.
+  private async write<K extends keyof Inputs>(method: K, input: Inputs[K]): Promise<Replies[K]> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.deps.db.call(method, input)
+      } catch (error) {
+        if (!isDatabaseBusy(error) || this.disposed) throw error
+        if (attempt >= 3 && method !== 'downloadFinishItem' && method !== 'downloadFileComplete') throw error
+        await sleep(Math.min(100 * attempt, 1000))
+      }
+    }
   }
 
   wake(): void {
-    if (this.disposed || this.loopRunning) return
-    this.loopRunning = true
-    this.loopPromise = this.loop()
-      .catch((error) =>
-        console.error('[CollectHub] download loop failed:', error instanceof Error ? error.message : error)
-      )
-      .finally(() => {
-        this.loopRunning = false
-        this.loopPromise = null
-      })
+    if (this.disposed || this.claimQueued) return
+    this.claimQueued = true
+    void this.enqueue(async () => {
+      this.claimQueued = false
+      if (this.disposed || this.active.size >= this.deps.getConcurrency()) return
+      const next = await this.deps.db.call('downloadClaimNext', undefined)
+      if (!next) return
+      // Preferences can change while the storage worker is reserving the next work.
+      if (this.disposed || this.active.size >= this.deps.getConcurrency()) {
+        await this.write('downloadFinishItem', {
+          taskId: next.task.id,
+          platform: next.item.platform,
+          workId: next.item.workId,
+          status: 'pending',
+          reason: null,
+          errorCode: null
+        })
+        this.taskChanged()
+        return
+      }
+      const download: ActiveDownload = {
+        taskId: next.task.id,
+        controller: new AbortController(),
+        progress: new Map()
+      }
+      const done = this.run(download, next.task, next.item)
+        .catch((error) => console.error('[CollectHub] download item failed:', error))
+        .finally(() => {
+          this.active.delete(download)
+          this.taskChanged()
+          this.wake()
+        })
+      this.active.set(download, done)
+      this.taskChanged()
+      // Give queued pause and stop requests a turn before reserving another work.
+      if (this.active.size < this.deps.getConcurrency()) this.wake()
+    }).catch((error) => {
+      if (isDatabaseBusy(error)) {
+        if (!this.disposed && !this.retryTimer) {
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined
+            this.wake()
+          }, 500)
+        }
+        return
+      }
+      console.error('[CollectHub] download queue failed:', error)
+    })
   }
 
   async shutdown(): Promise<void> {
     this.disposed = true
-    this.controlIntent = 'stop'
-    this.itemAbort?.abort()
-    await this.loopPromise?.catch(() => undefined)
+    clearTimeout(this.retryTimer)
+    for (const download of this.active.keys()) download.controller.abort()
+    await this.queue
+    await Promise.all(this.active.values())
   }
 
   async start(input: {
@@ -105,114 +212,24 @@ export class DownloadManager {
       now: Date.now()
     })
     this.wake()
-    this.deps.changed()
+    this.taskChanged()
     return task
   }
 
-  async control(input: {
-    taskId: string
-    action: 'pause' | 'resume' | 'stop' | 'retry'
-  }): Promise<DownloadTask> {
-    const task = await this.deps.db.call('downloadTask', { taskId: input.taskId })
-    if (!task) throw new AppError('TASK_NOT_FOUND', '下载任务不存在或已清除。')
-    if (input.action === 'pause') {
-      if (task.status !== 'running' && task.status !== 'waiting')
-        throw new AppError('INVALID_INPUT', '当前任务不在运行中，无需暂停。')
-      const updated = await this.deps.db.call('downloadUpdateTask', {
-        taskId: task.id,
-        status: 'paused',
-        errorReason: null
-      })
-      if (this.activeTaskId === task.id) {
-        this.controlIntent = this.controlIntent ?? 'pause'
-        this.itemAbort?.abort()
+  control(input: Inputs['downloadControlTask']): Promise<DownloadTask> {
+    return this.enqueue(() => this.applyControl(input))
+  }
+
+  private async applyControl(input: Inputs['downloadControlTask']): Promise<DownloadTask> {
+    const task = await this.write('downloadControlTask', input)
+    if (input.action === 'pause' || input.action === 'stop') {
+      for (const download of this.active.keys()) {
+        if (download.taskId === task.id) download.controller.abort()
       }
-      this.deps.changed()
-      return updated
     }
-    if (input.action === 'stop') {
-      if (['completed', 'partial', 'failed', 'stopped'].includes(task.status))
-        throw new AppError('INVALID_INPUT', '任务已经结束。')
-      const updated = await this.deps.db.call('downloadUpdateTask', {
-        taskId: task.id,
-        status: 'stopped',
-        finishedAt: Date.now()
-      })
-      const items = await this.deps.db.call('downloadTaskItems', { taskId: task.id })
-      for (const item of items) {
-        if (item.status === 'pending' || item.status === 'inflight') {
-          await this.deps.db.call('downloadTaskItemStatus', {
-            taskId: task.id,
-            platform: item.platform,
-            workId: item.workId,
-            status: 'stopped',
-            reason: '已停止。',
-            errorCode: 'STOPPED'
-          })
-          const itemRecord = await this.deps.db.call('downloadItem', {
-            platform: item.platform,
-            workId: item.workId
-          })
-          if (itemRecord && (itemRecord.status === 'queued' || itemRecord.status === 'downloading'))
-            await this.deps.db.call('downloadUpdateItemStatus', {
-              platform: item.platform,
-              workId: item.workId,
-              status: 'stopped',
-              errorReason: null,
-              now: Date.now()
-            })
-        }
-      }
-      if (this.activeTaskId === task.id) {
-        this.controlIntent = 'stop'
-        this.itemAbort?.abort()
-      }
-      await this.deps.db.call('downloadRecalcTask', { taskId: task.id, now: Date.now() })
-      this.deps.changed()
-      return (await this.deps.db.call('downloadTask', { taskId: task.id })) ?? updated
-    }
-    if (input.action === 'resume') {
-      if (task.status === 'paused') {
-        const updated = await this.deps.db.call('downloadUpdateTask', {
-          taskId: task.id,
-          status: 'running',
-          errorReason: null
-        })
-        this.wake()
-        this.deps.changed()
-        return updated
-      }
-      if (task.status === 'waiting') {
-        this.wake()
-        return task
-      }
-      throw new AppError('INVALID_INPUT', '只有已暂停的任务可以继续。')
-    }
-    if (task.status === 'partial' || task.status === 'failed') {
-      const items = await this.deps.db.call('downloadTaskItems', { taskId: task.id })
-      for (const item of items) {
-        if (item.status === 'failed')
-          await this.deps.db.call('downloadTaskItemStatus', {
-            taskId: task.id,
-            platform: item.platform,
-            workId: item.workId,
-            status: 'pending',
-            reason: null,
-            errorCode: null
-          })
-      }
-      await this.deps.db.call('downloadUpdateTask', {
-        taskId: task.id,
-        status: 'waiting',
-        errorReason: null,
-        finishedAt: null
-      })
-      await this.deps.db.call('downloadRecalcTask', { taskId: task.id, now: Date.now() })
-      this.wake()
-      this.deps.changed()
-      return (await this.deps.db.call('downloadTask', { taskId: task.id })) ?? task
-    }
-    throw new AppError('INVALID_INPUT', '当前任务没有可重试的失败条目。')
+    this.taskChanged()
+    this.wake()
+    return task
   }
 
   private notify(): void {
@@ -222,216 +239,83 @@ export class DownloadManager {
     this.deps.changed()
   }
 
-  private async syncCounts(taskId: string): Promise<void> {
-    const task = await this.deps.db.call('downloadTask', { taskId })
-    if (!task) return
-    this.counts = { total: task.total, done: task.success + task.skipped, failed: task.failed }
-    this.recomputeSummary(taskId)
-  }
-
-  private recomputeSummary(taskId: string): void {
-    let done = this.baseBytes.done
-    let total = this.baseBytes.total
-    for (const prog of this.progress.values()) {
-      done += prog.loaded
-      if (prog.total != null) total += prog.total
-      else total += prog.loaded
-    }
-    this.summary = {
-      taskId,
-      itemsTotal: this.counts.total,
-      itemsDone: this.counts.done,
-      itemsFailed: this.counts.failed,
-      bytesDone: done,
-      bytesTotal: Math.max(total, done)
-    }
-  }
-
-  private async loop(): Promise<void> {
-    try {
-      while (!this.disposed) {
-        const task = await this.deps.db.call('downloadNextTask', undefined)
-        if (!task) {
-          this.activeTaskId = null
-          this.summary = null
-          this.deps.changed()
-          break
-        }
-        this.activeTaskId = task.id
-        if (task.status === 'paused') {
-          this.deps.changed()
-          break
-        }
-        if (task.status === 'waiting') {
-          const promoted = await this.deps.db.call('downloadUpdateTask', {
-            taskId: task.id,
-            status: 'running',
-            expectStatus: 'waiting'
-          })
-          if (promoted.status !== 'running') continue
-          await this.prepareTask(task.id)
-          this.deps.changed()
-          continue
-        }
-        this.controlIntent = null
-        const items = await this.deps.db.call('downloadTaskItems', { taskId: task.id })
-        const next = items.find((item) => item.status === 'pending')
-        if (!next) {
-          const fresh = await this.deps.db.call('downloadTask', { taskId: task.id })
-          if (fresh && fresh.status === 'running')
-            await this.deps.db.call('downloadRecalcTask', { taskId: task.id, now: Date.now() })
-          this.summary = null
-          this.deps.changed()
-          continue
-        }
-        await this.deps.db.call('downloadTaskItemStatus', {
+  private async run(download: ActiveDownload, task: DownloadTask, item: DownloadTaskItem): Promise<void> {
+    const { signal } = download.controller
+    let outcome = await this.processItem(download, task, item).catch((error) =>
+      signal.aborted ? { kind: 'stopped' as const } : this.failItem(item, error)
+    )
+    if (outcome.kind === 'needsAuth') {
+      const auth = outcome
+      await this.enqueue(async () => {
+        if (signal.aborted) return
+        await this.applyControl({
           taskId: task.id,
-          platform: next.platform,
-          workId: next.workId,
-          status: 'inflight',
-          reason: null,
-          errorCode: null
+          action: 'pause',
+          errorReason: '需要登录或完成验证后继续下载。'
         })
-        await this.syncCounts(task.id)
-        this.deps.changed()
-        this.progress.clear()
-        this.baseBytes = { done: 0, total: 0 }
-        const outcome = await this.processItem(task, next)
-        this.progress.clear()
-        this.itemAbort = null
-        this.deps.libraryChanged()
-        if (this.disposed) break
-        if (outcome.kind === 'stopped') {
-          const intent = this.controlIntent
-          this.controlIntent = null
-          if (intent === 'stop') {
-            await this.deps.db.call('downloadTaskItemStatus', {
-              taskId: task.id,
-              platform: next.platform,
-              workId: next.workId,
-              status: 'stopped',
-              reason: '已停止。',
-              errorCode: 'STOPPED'
-            })
-            await this.deps.db.call('downloadUpdateItemStatus', {
-              platform: next.platform,
-              workId: next.workId,
-              status: 'stopped',
-              errorReason: null,
-              now: Date.now()
-            })
-          } else {
-            await this.deps.db.call('downloadTaskItemStatus', {
-              taskId: task.id,
-              platform: next.platform,
-              workId: next.workId,
-              status: 'pending',
-              reason: null,
-              errorCode: null
-            })
-            await this.deps.db.call('downloadUpdateItemStatus', {
-              platform: next.platform,
-              workId: next.workId,
-              status: 'stopped',
-              errorReason: null,
-              now: Date.now()
-            })
-          }
-          await this.deps.db.call('downloadRecalcTask', { taskId: task.id, now: Date.now() })
-          this.summary = null
-          this.deps.changed()
-          continue
-        }
-        if (outcome.kind === 'needsAuth') {
-          await this.deps.db.call('downloadTaskItemStatus', {
-            taskId: task.id,
-            platform: next.platform,
-            workId: next.workId,
-            status: 'pending',
-            reason: outcome.reason,
-            errorCode: outcome.code
-          })
-          await this.deps.db.call('downloadRecalcTask', { taskId: task.id, now: Date.now() })
-          await this.deps.db.call('downloadUpdateTask', {
-            taskId: task.id,
-            status: 'paused',
-            errorReason: '需要登录或完成验证后继续下载。'
-          })
-          this.summary = null
-          this.deps.changed()
-          this.deps.onAuthRequired(
-            outcome.accountId,
-            outcome.code === 'VERIFICATION_REQUIRED' ? 'verification' : 'login'
-          )
-          break
-        }
-        await this.deps.db.call('downloadTaskItemStatus', {
-          taskId: task.id,
-          platform: next.platform,
-          workId: next.workId,
-          status: outcome.kind === 'ok' ? 'completed' : 'failed',
-          reason: outcome.kind === 'error' ? outcome.reason : null,
-          errorCode: outcome.kind === 'error' ? outcome.code : null
-        })
-        await this.deps.db.call('downloadRecalcTask', { taskId: task.id, now: Date.now() })
-        this.summary = null
-        this.deps.changed()
-      }
-    } finally {
-      this.activeTaskId = null
-      this.itemAbort = null
-      this.summary = null
-    }
-  }
-
-  private async prepareTask(taskId: string): Promise<void> {
-    const items = await this.deps.db.call('downloadTaskItems', { taskId })
-    for (const item of items) {
-      if (item.status !== 'pending') continue
-      try {
-        const detail = await this.deps.db.call('downloadItemDetail', {
-          platform: item.platform,
-          workId: item.workId
-        })
-        if (
-          detail &&
-          detail.item.status === 'completed' &&
-          detail.files.length > 0 &&
-          detail.files.every(
-            (file) => file.status === 'completed' && !!file.filePath && existsSync(file.filePath)
-          )
+        this.deps.onAuthRequired(
+          auth.accountId,
+          auth.code === 'VERIFICATION_REQUIRED' ? 'verification' : 'login'
         )
-          await this.deps.db.call('downloadTaskItemStatus', {
-            taskId,
-            platform: item.platform,
-            workId: item.workId,
-            status: 'skipped',
-            reason: '已下载，自动跳过。',
-            errorCode: null
-          })
-      } catch {
-        /* keep pending; processItem reports the concrete failure */
-      }
+      }).catch(async (error) => {
+        if (!signal.aborted) outcome = await this.failItem(item, error)
+      })
     }
-    await this.deps.db.call('downloadRecalcTask', { taskId, now: Date.now() })
+    if (outcome.kind === 'stopped' || outcome.kind === 'needsAuth') {
+      await this.write('downloadUpdateItemStatus', {
+        platform: item.platform,
+        workId: item.workId,
+        status: 'stopped',
+        errorReason: null,
+        now: Date.now()
+      }).catch(() => undefined)
+    }
+    if (outcome.kind !== 'skipped') this.deps.libraryChanged()
+    const status = {
+      ok: 'completed',
+      skipped: 'skipped',
+      error: 'failed',
+      stopped: 'pending',
+      needsAuth: 'pending'
+    } as const
+    await this.write('downloadFinishItem', {
+      taskId: task.id,
+      platform: item.platform,
+      workId: item.workId,
+      status: status[outcome.kind],
+      reason: outcome.kind === 'skipped' ? '已下载，自动跳过。' : 'reason' in outcome ? outcome.reason : null,
+      errorCode: 'code' in outcome ? outcome.code : null
+    })
   }
 
   private async failItem(item: DownloadTaskItem, error: unknown): Promise<TaskOutcome> {
     const failure =
       error instanceof AppError ? error : new AppError('INTERNAL_ERROR', '下载过程中发生错误。')
-    await this.deps.db
-      .call('downloadUpdateItemStatus', {
-        platform: item.platform,
-        workId: item.workId,
-        status: 'failed',
-        errorReason: failure.message,
-        now: Date.now()
-      })
-      .catch(() => undefined)
+    await this.write('downloadUpdateItemStatus', {
+      platform: item.platform,
+      workId: item.workId,
+      status: 'failed',
+      errorReason: failure.message,
+      now: Date.now()
+    }).catch(() => undefined)
     return { kind: 'error', reason: failure.message, code: failure.code }
   }
 
-  private async processItem(task: DownloadTask, item: DownloadTaskItem): Promise<TaskOutcome> {
+  private async processItem(
+    download: ActiveDownload,
+    task: DownloadTask,
+    item: DownloadTaskItem
+  ): Promise<TaskOutcome> {
+    const { signal } = download.controller
+    const detail = await this.deps.db.call('downloadItemDetail', {
+      platform: item.platform,
+      workId: item.workId
+    })
+    if (
+      detail?.item.status === 'completed' && detail.files.length > 0 &&
+      detail.files.every((file) => file.status === 'completed' && file.filePath && existsSync(file.filePath))
+    ) return { kind: 'skipped' }
+    if (signal.aborted) return { kind: 'stopped' }
     const root = this.deps.getDownloadRoot()
     if (!root)
       return this.failItem(item, new AppError('DOWNLOAD_ROOT_MISSING', '尚未设置下载目录，请在设置中选择。'))
@@ -454,7 +338,7 @@ export class DownloadManager {
     const [seed] = await this.deps.db.call('workSeeds', {
       items: [{ platform: item.platform, workId: item.workId }]
     })
-    await this.deps.db.call('downloadEnsureItem', {
+    await this.write('downloadEnsureItem', {
       platform: item.platform,
       workId: item.workId,
       sourceAccountId: accountId,
@@ -468,19 +352,16 @@ export class DownloadManager {
     } catch {
       return this.failItem(item, new AppError('DOWNLOAD_PLATFORM', '该平台暂不支持下载。'))
     }
-    this.itemAbort = new AbortController()
-    const signal = this.itemAbort.signal
-    if (this.controlIntent) return { kind: 'stopped' }
+    if (signal.aborted) return { kind: 'stopped' }
 
     let plan
     try {
-      plan = await adapter.buildDownloadPlan(
-        accountId,
-        item.workId,
-        this.deps.getContentPrefs()
+      plan = await awaitPreparation(
+        adapter.buildDownloadPlan(accountId, item.workId, this.deps.getContentPrefs(), signal),
+        signal
       )
     } catch (error) {
-      if (this.controlIntent) return { kind: 'stopped' }
+      if (signal.aborted) return { kind: 'stopped' }
       if (
         error instanceof AppError &&
         (error.code === 'AUTH_REQUIRED' || error.code === 'VERIFICATION_REQUIRED')
@@ -488,7 +369,7 @@ export class DownloadManager {
         return { kind: 'needsAuth', reason: error.message, code: error.code, accountId }
       return this.failItem(item, error)
     }
-    if (this.controlIntent) return { kind: 'stopped' }
+    if (signal.aborted) return { kind: 'stopped' }
 
     const absDir = join(root, ...plan.meta.dirPath.split('/'))
     try {
@@ -500,7 +381,7 @@ export class DownloadManager {
       )
     }
     try {
-      await this.deps.db.call('downloadSaveItemMeta', {
+      await this.write('downloadSaveItemMeta', {
         platform: item.platform,
         workId: item.workId,
         sourceAccountId: accountId,
@@ -541,7 +422,7 @@ export class DownloadManager {
     }))
     let files: DownloadFileInfo[]
     try {
-      files = await this.deps.db.call('downloadSaveFiles', {
+      files = await this.write('downloadSaveFiles', {
         platform: item.platform,
         workId: item.workId,
         files: specs.map((spec) => ({
@@ -571,47 +452,55 @@ export class DownloadManager {
         workId: item.workId
       })
 
-    this.baseBytes = { done: 0, total: 0 }
     for (const file of files) {
-      if (file.status === 'completed') {
-        const size = file.sizeBytes ?? file.downloadedBytes
-        this.baseBytes.done += size
-        this.baseBytes.total += size
-      }
+      download.progress.set(file.id, {
+        loaded: file.status === 'completed' ? file.sizeBytes ?? file.downloadedBytes : file.downloadedBytes,
+        total: file.sizeBytes
+      })
     }
     const specMap = new Map(specs.map((spec) => [`${spec.kind}:${spec.indexNo}`, spec]))
     const queue = files.filter((file) => file.status !== 'completed')
     const errors: AppError[] = []
     const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
       while (queue.length) {
-        if (this.controlIntent || signal.aborted) return
+        if (signal.aborted) return
         const file = queue.shift()!
         const spec = specMap.get(`${file.kind}:${file.indexNo}`)
         if (!spec) {
           const failure = new AppError('DOWNLOAD_EMPTY', '下载计划已变化，未找到对应文件。')
           errors.push(failure)
-          await this.deps.db.call('downloadFileFailed', { fileId: file.id, error: failure.message })
+          await this.write('downloadFileFailed', { fileId: file.id, error: failure.message })
           continue
         }
         try {
-          await this.downloadFile(task, accountId, file, spec, adapter, signal)
+          await this.downloadFile(download, accountId, file, spec, adapter)
         } catch (error) {
-          if (this.controlIntent || signal.aborted) return
+          if (signal.aborted) {
+            const part = await fs.stat(file.filePath + '.part').catch(() => null)
+            await this.write('downloadFileProgress', {
+              fileId: file.id,
+              downloadedBytes: part?.size ?? 0,
+              status: 'pending'
+            })
+            return
+          }
           if (error instanceof AppError && error.code === 'CANCELLED') return
           errors.push(error instanceof AppError ? error : new AppError('DOWNLOAD_NETWORK', '文件下载失败。'))
         }
       }
     })
-    await Promise.all(workers)
-    if (this.controlIntent) return { kind: 'stopped' }
+    const results = await Promise.allSettled(workers)
+    const failure = results.find((result) => result.status === 'rejected')
+    if (failure) throw failure.reason
 
     const finalFiles = await this.deps.db.call('downloadFilesByItem', {
       platform: item.platform,
       workId: item.workId
     })
     const pendingFiles = finalFiles.filter((file) => file.status !== 'completed')
+    if (signal.aborted && pendingFiles.length) return { kind: 'stopped' }
     if (!pendingFiles.length) {
-      await this.deps.db.call('downloadUpdateItemStatus', {
+      await this.write('downloadUpdateItemStatus', {
         platform: item.platform,
         workId: item.workId,
         status: 'completed',
@@ -623,7 +512,7 @@ export class DownloadManager {
     const reason = errors[0]?.message ?? pendingFiles[0]?.error ?? '部分文件未能下载完成。'
     const code = errors[0]?.code ?? 'DOWNLOAD_NETWORK'
     const completedAny = finalFiles.some((file) => file.status === 'completed')
-    await this.deps.db.call('downloadUpdateItemStatus', {
+    await this.write('downloadUpdateItemStatus', {
       platform: item.platform,
       workId: item.workId,
       status: completedAny ? 'partial' : 'failed',
@@ -634,13 +523,14 @@ export class DownloadManager {
   }
 
   private async downloadFile(
-    task: DownloadTask,
+    download: ActiveDownload,
     accountId: string,
     file: DownloadFileInfo,
     spec: FileSpec,
-    adapter: PlatformAdapter,
-    signal: AbortSignal
+    adapter: PlatformAdapter
   ): Promise<void> {
+    const { signal } = download.controller
+    let lastDbProgressAt = 0
     const partPath = `${file.filePath}.part`
     let existing = 0
     try {
@@ -648,90 +538,73 @@ export class DownloadManager {
     } catch {
       existing = 0
     }
-    this.progress.set(file.id, { loaded: existing, total: file.sizeBytes ?? null })
-    this.recomputeSummary(task.id)
-    const headers = await adapter.mediaHeaders(accountId, spec.url)
+    download.progress.set(file.id, { loaded: existing, total: file.sizeBytes ?? null })
+    signal.throwIfAborted()
+    const headers = await awaitPreparation(adapter.mediaHeaders(accountId, spec.url), signal)
     const maxAttempts = 3
-    let lastError: AppError | null = null
-    let contentType: string | null = spec.mimeType ?? null
+    let result
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      if (this.controlIntent || signal.aborted)
+      if (signal.aborted)
         throw new AppError('CANCELLED', '已暂停或停止。')
       try {
-        const result = await downloadToPart({
+        result = await downloadToPart({
           url: spec.url,
           headers,
           partPath,
           signal,
           onProgress: (progress) => {
-            this.progress.set(file.id, {
+            download.progress.set(file.id, {
               loaded: progress.loaded,
               total: progress.total ?? file.sizeBytes ?? null
             })
-            this.recomputeSummary(task.id)
             this.notify()
             const now = Date.now()
-            const last = this.lastDbProgressAt.get(file.id) ?? 0
-            if (now - last > 1200) {
-              this.lastDbProgressAt.set(file.id, now)
+            if (now - lastDbProgressAt > 1200) {
+              lastDbProgressAt = now
               void this.deps.db
                 .call('downloadFileProgress', {
                   fileId: file.id,
                   downloadedBytes: progress.loaded,
                   sizeBytes: progress.total,
-                  mimeType: contentType,
+                  mimeType: spec.mimeType,
                   status: 'downloading'
                 })
                 .catch(() => undefined)
             }
           }
         })
-        contentType = result.contentType ?? spec.mimeType
-        const ext = extensionForContentType(result.contentType, spec.defaultExt)
-        const finalName = `${spec.baseName}.${ext}`
-        const finalPath = join(dirname(file.filePath), finalName)
-        if (finalPath !== partPath) {
-          try {
-            await fs.rename(partPath, finalPath)
-          } catch {
-            await fs.unlink(finalPath).catch(() => undefined)
-            try {
-              await fs.rename(partPath, finalPath)
-            } catch {
-              await fs.copyFile(partPath, finalPath)
-              await fs.unlink(partPath).catch(() => undefined)
-            }
-          }
-        }
-        const size = result.bytes
-        this.progress.delete(file.id)
-        this.baseBytes.done += size
-        this.baseBytes.total += size
-        await this.deps.db.call('downloadFileComplete', {
-          fileId: file.id,
-          fileName: finalName,
-          filePath: finalPath,
-          mimeType: result.contentType ?? spec.mimeType,
-          sizeBytes: size,
-          now: Date.now()
-        })
-        this.recomputeSummary(task.id)
-        this.notify()
-        return
+        break
       } catch (error) {
-        const failure =
-          error instanceof AppError ? error : new AppError('DOWNLOAD_NETWORK', '文件下载失败。')
-        if (failure.code === 'CANCELLED' || this.controlIntent || signal.aborted)
-          throw new AppError('CANCELLED', '已暂停或停止。')
-        lastError = failure
-        if (failure.code === 'DOWNLOAD_IO' || /HTTP 4\d\d/.test(failure.message)) break
-        if (attempt + 1 < maxAttempts) await sleep(1200 * (attempt + 1))
+        if (signal.aborted) throw error
+        const failure = error instanceof AppError ? error : new AppError('DOWNLOAD_NETWORK', '文件下载失败。')
+        if (failure.code === 'CANCELLED') throw failure
+        if (failure.code === 'DOWNLOAD_IO' || /HTTP 4\d\d/.test(failure.message) || attempt + 1 === maxAttempts) {
+          await this.write('downloadFileFailed', { fileId: file.id, error: failure.message })
+          throw failure
+        }
+        await sleep(1200 * (attempt + 1), undefined, { signal })
       }
     }
-    this.progress.delete(file.id)
-    this.recomputeSummary(task.id)
-    const message = lastError?.message ?? '文件下载失败。'
-    await this.deps.db.call('downloadFileFailed', { fileId: file.id, error: message })
-    throw new AppError(lastError?.code ?? 'DOWNLOAD_NETWORK', message)
+    if (!result) throw new AppError('DOWNLOAD_NETWORK', '文件下载失败。')
+    const ext = extensionForContentType(result.contentType, spec.defaultExt)
+    const finalName = `${spec.baseName}.${ext}`
+    const finalPath = join(dirname(file.filePath), finalName)
+    try {
+      await fs.rename(partPath, finalPath)
+    } catch {
+      const failure = new AppError('DOWNLOAD_IO', '无法保存下载文件，请检查文件占用与目录权限。')
+      await this.write('downloadFileFailed', { fileId: file.id, error: failure.message })
+      throw failure
+    }
+    download.progress.set(file.id, { loaded: result.bytes, total: result.bytes })
+    await this.write('downloadFileComplete', {
+      fileId: file.id,
+      fileName: finalName,
+      filePath: finalPath,
+      mimeType: result.contentType ?? spec.mimeType,
+      sizeBytes: result.bytes,
+      now: Date.now()
+    })
+    this.notify()
   }
 }

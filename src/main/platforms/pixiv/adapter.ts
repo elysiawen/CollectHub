@@ -126,8 +126,9 @@ export class PixivAdapter implements PlatformAdapter {
     return remoteId
   }
 
-  private async json(accountId: string, path: string): Promise<unknown> {
-    const result = await this.engine.fetchAjax(accountId, path)
+  private async json(accountId: string, path: string, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted()
+    const result = await this.engine.fetchAjax(accountId, path, signal ? { signal } : undefined)
     if (result.json === null)
       throw new AppError('INVALID_RESPONSE', 'Pixiv 接口没有返回有效数据。')
     return result.json
@@ -230,17 +231,19 @@ export class PixivAdapter implements PlatformAdapter {
     return this.fetchBookmarks(accountId, remoteId, tag, cursor)
   }
 
-  private async loadIllustDetail(accountId: string, workId: string): Promise<unknown> {
+  private async loadIllustDetail(accountId: string, workId: string, signal?: AbortSignal): Promise<unknown> {
     if (!/^\d{1,20}$/.test(workId))
       throw new AppError('WORK_UNAVAILABLE', 'Pixiv 作品标识无效，可能作品已不可访问。')
     return this.json(
       accountId,
-      `/ajax/illust/${encodeURIComponent(workId)}?full=1&lang=zh`
+      `/ajax/illust/${encodeURIComponent(workId)}?full=1&lang=zh`,
+      signal
     )
   }
 
-  private async loadIllust(accountId: string, workId: string) {
-    const detailJson = await this.loadIllustDetail(accountId, workId)
+  private async loadIllust(accountId: string, workId: string, signal?: AbortSignal) {
+    const detailJson = await this.loadIllustDetail(accountId, workId, signal)
+    signal?.throwIfAborted()
     const root = detailJson as Record<string, any>
     const type = Number(root?.body?.illustType)
     let pagesJson: unknown = null
@@ -249,7 +252,8 @@ export class PixivAdapter implements PlatformAdapter {
       try {
         ugoiraJson = await this.json(
           accountId,
-          `/ajax/illust/${encodeURIComponent(workId)}/ugoira_meta?lang=zh`
+          `/ajax/illust/${encodeURIComponent(workId)}/ugoira_meta?lang=zh`,
+          signal
         )
       } catch (error) {
         if (error instanceof AppError && FATAL_CODES.has(error.code)) throw error
@@ -258,7 +262,8 @@ export class PixivAdapter implements PlatformAdapter {
       try {
         pagesJson = await this.json(
           accountId,
-          `/ajax/illust/${encodeURIComponent(workId)}/pages?lang=zh`
+          `/ajax/illust/${encodeURIComponent(workId)}/pages?lang=zh`,
+          signal
         )
       } catch (error) {
         if (error instanceof AppError && FATAL_CODES.has(error.code)) throw error
@@ -345,9 +350,10 @@ export class PixivAdapter implements PlatformAdapter {
   async buildDownloadPlan(
     accountId: string,
     workId: string,
-    prefs: DownloadContentPreferences
+    prefs: DownloadContentPreferences,
+    signal?: AbortSignal
   ): Promise<DownloadPlan> {
-    const illust = await this.loadIllust(accountId, workId)
+    const illust = await this.loadIllust(accountId, workId, signal)
     return buildPixivDownloadPlan(illust, workId, prefs, this.id)
   }
 
